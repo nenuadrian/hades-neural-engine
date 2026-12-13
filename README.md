@@ -6,8 +6,8 @@ C++20 reinforcement learning library for training and deploying neural network p
 
 ### Projects using HNE
 
-- (https://github.com/nenuadrian/hades-game-engine/blob/main/examples/spark-duel/README.md)[Hades Game Engine]
-- (https://nanommo.nenuadrian.com)[nanoMMO]
+- [Hades Game Engine](https://github.com/nenuadrian/hades-game-engine/blob/main/examples/spark-duel/README.md)
+- [nanoMMO](https://nanommo.nenuadrian.com)
 
 
 ## Architecture
