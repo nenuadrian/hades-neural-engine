@@ -1,4 +1,5 @@
 #include <hne/inference/runtime.hpp>
+#include <hne/core/normalizer.hpp>
 
 #include <torch/torch.h>
 #include <iostream>
@@ -13,14 +14,19 @@ class NativeInferencePolicy : public torch::nn::Module {
 public:
     NativeInferencePolicy(int32_t obs_size,
                           const std::vector<int32_t>& hidden_sizes,
-                          const SpaceSpec& act_space)
+                          const SpaceSpec& act_space,
+                          Activation activation)
         : continuous_(std::holds_alternative<BoxSpace>(act_space)) {
 
         shared_ = torch::nn::Sequential();
         int32_t in_size = obs_size;
         for (int32_t hidden_size : hidden_sizes) {
             shared_->push_back(torch::nn::Linear(in_size, hidden_size));
-            shared_->push_back(torch::nn::Tanh());
+            switch (activation) {
+                case Activation::Tanh: shared_->push_back(torch::nn::Tanh()); break;
+                case Activation::ELU: shared_->push_back(torch::nn::ELU()); break;
+                case Activation::ReLU: shared_->push_back(torch::nn::ReLU()); break;
+            }
             in_size = hidden_size;
         }
         register_module("shared", shared_);
@@ -63,6 +69,23 @@ struct InferenceRuntime::Impl {
     SpaceSpec act_space;
     int32_t obs_size = 0;
     bool continuous = false;
+    bool normalize = false;
+    RunningMeanStd obs_norm;
+    float clip_observations = 10.0f;
+
+    // The observation as the policy saw it in training.
+    torch::Tensor input(const std::vector<float>& rows, int32_t count) const {
+        auto t = torch::from_blob(const_cast<float*>(rows.data()),
+                                  {count, static_cast<int64_t>(rows.size() / count)},
+                                  torch::kFloat32).clone();
+        if (normalize) {
+            float* p = t.data_ptr<float>();
+            for (int32_t r = 0; r < count; r++) {
+                obs_norm.normalize(std::span<float>(p + r * obs_size, obs_size), clip_observations);
+            }
+        }
+        return t;
+    }
 };
 
 InferenceRuntime::InferenceRuntime() : impl_(std::make_unique<Impl>()) {}
@@ -87,8 +110,15 @@ bool InferenceRuntime::load(const std::string& path) {
             hidden_sizes.push_back(value.get<int32_t>());
         }
 
+        impl_->normalize = meta.contains("obs_norm");
+        if (impl_->normalize) {
+            meta.at("obs_norm").get_to(impl_->obs_norm);
+            impl_->clip_observations = meta.value("clip_observations", 10.0f);
+        }
+
         impl_->model = std::make_shared<NativeInferencePolicy>(
-            impl_->obs_size, hidden_sizes, impl_->act_space);
+            impl_->obs_size, hidden_sizes, impl_->act_space,
+            activation_from_string(meta.value("activation", std::string("tanh"))));
 
         for (auto& p : impl_->model->named_parameters()) {
             torch::Tensor loaded;
@@ -120,11 +150,7 @@ Action InferenceRuntime::evaluate(const Tensor& observation, bool deterministic)
 
     torch::NoGradGuard no_grad;
 
-    auto obs_t = torch::from_blob(
-        const_cast<float*>(observation.data.data()),
-        {1, static_cast<int64_t>(observation.data.size())},
-        torch::kFloat32
-    ).clone();
+    auto obs_t = impl_->input(observation.data, 1);
 
     auto action_logits = impl_->model->forward(obs_t);
 
@@ -176,8 +202,7 @@ std::vector<Action> InferenceRuntime::evaluate_batch(
         flat.insert(flat.end(), obs.data.begin(), obs.data.end());
     }
 
-    auto obs_t = torch::from_blob(flat.data(), {batch_size, obs_dim},
-                                   torch::kFloat32).clone();
+    auto obs_t = impl_->input(flat, batch_size);
 
     auto action_logits = impl_->model->forward(obs_t);
 

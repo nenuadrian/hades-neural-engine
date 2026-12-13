@@ -7,6 +7,7 @@
 #include "trainer_config.hpp"
 #include "../core/algorithm.hpp"
 #include "../core/environment.hpp"
+#include "../core/normalizer.hpp"
 #include "../core/policy.hpp"
 #include "../core/replay_buffer.hpp"
 
@@ -63,9 +64,20 @@ public:
     bool save_checkpoint(const std::string& path) const;
     bool load_checkpoint(const std::string& path);
     bool export_policy(const std::string& path) const;
+    // The actor alone, with its observation statistics, as JSON that
+    // hne::PolicyNet loads without LibTorch (for a game's runtime).
+    bool export_policy_json(const std::string& path) const;
+
+    // The running observation statistics (empty unless normalize_observations).
+    [[nodiscard]] RunningMeanStd observation_normalizer() const;
 
 private:
     void training_loop();
+    // Observations as the policy sees them: the batch's rows normalised (and
+    // folded into the running statistics when `update` is true).
+    std::vector<float> policy_inputs(const std::vector<Tensor>& raw, bool update);
+    torch::Tensor batch_tensor(std::vector<float>& rows, int32_t count) const;
+    [[nodiscard]] nlohmann::json policy_meta() const;
     void train_on_rollout();
     void run_evaluation();
 
@@ -93,6 +105,13 @@ private:
     std::vector<float> episode_rewards_;
     std::vector<float> episode_lengths_;
     std::vector<float> current_ep_rewards_; // per-env running reward
+    std::vector<int32_t> current_ep_lengths_; // per-env steps so far
+
+    // Normalisation state
+    int32_t obs_size_ = 0;
+    RunningMeanStd obs_rms_;
+    RunningMeanStd ret_rms_{1};
+    std::vector<double> discounted_returns_; // per env, for reward scaling
 };
 
 } // namespace hne

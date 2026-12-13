@@ -16,12 +16,14 @@ cmake -B build \
 
 Common knobs include:
 
-- `num_envs` for parallel environment instances
+- `num_envs` for parallel environment instances, and `num_threads` for the threads that step them
+- `torch_threads` for LibTorch's own threads while the network runs
 - `rollout_length`, `gamma`, and `gae_lambda` for rollout and return calculation
 - `total_timesteps` for the overall training budget
 - `eval_interval` and `eval_episodes` for periodic evaluation
 - `checkpoint_interval` and `checkpoint_dir` for persistence
-- `hidden_sizes` for the default MLP policy architecture
+- `hidden_sizes`, `activation` (`tanh`, `elu` or `relu`), `shared_trunk` and `init_log_std` for the default MLP policy
+- `normalize_observations`, `normalize_rewards`, `clip_observations` and `clip_rewards` for normalisation
 - `ppo` for PPO-specific hyperparameters
 
 ## Train A Policy
@@ -43,6 +45,29 @@ trainer.add_callback(std::make_shared<hne::ConsoleLogCallback>());
 trainer.train();
 trainer.export_policy("my_policy.pt");
 ```
+
+## Continuous Control
+
+Locomotion and other continuous tasks train far better with a few settings that are off by default, which keeps the older discrete examples as they were.
+
+```cpp
+config.num_envs = 10;
+config.num_threads = 10;             // step the environments on 10 threads
+config.normalize_observations = true;
+config.normalize_rewards = true;
+config.shared_trunk = false;         // the critic gets its own trunk
+config.activation = "elu";
+config.init_log_std = -0.7f;
+config.ppo.mini_batch_size = 2560;
+config.ppo.entropy_coeff = 0.0f;
+config.ppo.target_kl = 0.03f;
+```
+
+With `num_threads` above 1, `VectorizedEnv` splits the environments among that many threads for each step, so an environment has to be safe to step on a thread other than the one that made it, while other instances step at the same time. Instances that share no mutable state, such as one MuJoCo model and data per environment, meet that.
+
+Observation normalisation keeps a running mean and variance of what the environments return, and the policy sees each observation as its distance from the mean in standard deviations, clipped to `clip_observations`. The statistics are saved in checkpoints and in both exports, so inference normalises the same way. Reward normalisation divides rewards by the running deviation of the discounted return, as Stable-Baselines3's `VecNormalize` does, and leaves the episode rewards that callbacks report in the environment's own units.
+
+An episode that ends on a time limit (`truncated` and not `terminated`) has its value bootstrapped from the observation it ended on, which `VectorizedEnv` keeps in `StepResult::final_observation` when it resets the environment. Without that, the critic would learn that the world ends at the time limit.
 
 ## Runtime Control
 

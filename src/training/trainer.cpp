@@ -6,28 +6,47 @@
 #include <filesystem>
 #include <format>
 #include <iostream>
+#include <algorithm>
+#include <cmath>
 #include <numeric>
+#include <span>
 
 namespace hne {
 
 // ── MLPPolicy implementation (lives here, linked into hne_training) ────────
 
+namespace {
+
+torch::nn::Sequential make_trunk(int32_t in_size, const std::vector<int32_t>& sizes,
+                                 Activation activation) {
+    torch::nn::Sequential trunk;
+    for (int32_t size : sizes) {
+        trunk->push_back(torch::nn::Linear(in_size, size));
+        switch (activation) {
+            case Activation::Tanh: trunk->push_back(torch::nn::Tanh()); break;
+            case Activation::ELU: trunk->push_back(torch::nn::ELU()); break;
+            case Activation::ReLU: trunk->push_back(torch::nn::ReLU()); break;
+        }
+        in_size = size;
+    }
+    return trunk;
+}
+
+} // namespace
+
 MLPPolicy::MLPPolicy(const Config& config)
-    : action_space_(config.action_space) {
+    : action_space_(config.action_space), activation_(config.activation) {
 
     continuous_ = std::holds_alternative<BoxSpace>(config.action_space);
 
-    // Build shared trunk
-    shared_ = torch::nn::Sequential();
-    int32_t in_size = config.obs_size;
-    for (size_t i = 0; i < config.hidden_sizes.size(); i++) {
-        shared_->push_back(torch::nn::Linear(in_size, config.hidden_sizes[i]));
-        shared_->push_back(torch::nn::Tanh());
-        in_size = config.hidden_sizes[i];
-    }
+    shared_ = make_trunk(config.obs_size, config.hidden_sizes, config.activation);
     register_module("shared", shared_);
+    if (!config.shared_trunk) {
+        critic_trunk_ = make_trunk(config.obs_size, config.hidden_sizes, config.activation);
+        register_module("critic_trunk", critic_trunk_);
+    }
+    const int32_t in_size = config.hidden_sizes.empty() ? config.obs_size : config.hidden_sizes.back();
 
-    // Actor head
     int32_t act_size;
     if (continuous_) {
         auto& box = std::get<BoxSpace>(config.action_space);
@@ -57,7 +76,8 @@ MLPPolicy::MLPPolicy(const Config& config)
 PolicyOutput MLPPolicy::forward(torch::Tensor observation) {
     auto features = shared_->forward(observation);
     auto action_out = actor_head_->forward(features);
-    auto value = critic_head_->forward(features);
+    auto value = critic_head_->forward(
+        critic_trunk_ ? critic_trunk_->forward(observation) : features);
 
     PolicyOutput out;
     out.action_logits = action_out;
@@ -136,22 +156,52 @@ TrainingMetrics Trainer::latest_metrics() const {
     return latest_metrics_;
 }
 
+std::vector<float> Trainer::policy_inputs(const std::vector<Tensor>& raw, bool update) {
+    std::vector<float> rows;
+    rows.reserve(raw.size() * obs_size_);
+    for (const auto& obs : raw) {
+        rows.insert(rows.end(), obs.data.begin(), obs.data.end());
+    }
+    if (config_.normalize_observations) {
+        if (update) obs_rms_.update(rows, static_cast<int32_t>(raw.size()));
+        for (size_t r = 0; r < raw.size(); r++) {
+            obs_rms_.normalize(std::span<float>(rows.data() + r * obs_size_, obs_size_),
+                               config_.clip_observations);
+        }
+    }
+    return rows;
+}
+
+torch::Tensor Trainer::batch_tensor(std::vector<float>& rows, int32_t count) const {
+    return torch::from_blob(rows.data(), {count, obs_size_}, torch::kFloat32).clone();
+}
+
 void Trainer::training_loop() {
     try {
         state_ = State::Running;
+        if (config_.torch_threads > 0) {
+            torch::set_num_threads(config_.torch_threads);
+        }
 
         // Create environments
-        envs_ = std::make_unique<VectorizedEnv>(env_factory_, config_.num_envs);
+        envs_ = std::make_unique<VectorizedEnv>(env_factory_, config_.num_envs,
+                                                config_.num_threads);
         auto obs_space = envs_->observation_space();
         auto act_space = envs_->action_space();
-        int32_t obs_size = flat_size(obs_space);
+        obs_size_ = flat_size(obs_space);
+        const int32_t n = config_.num_envs;
+        const bool continuous = std::holds_alternative<BoxSpace>(act_space);
+        if (obs_rms_.size() != obs_size_) obs_rms_ = RunningMeanStd(obs_size_);
 
         // Create default policy if not set
         if (!policy_) {
             policy_ = std::make_shared<MLPPolicy>(MLPPolicy::Config{
-                .obs_size = obs_size,
+                .obs_size = obs_size_,
                 .action_space = act_space,
                 .hidden_sizes = config_.hidden_sizes,
+                .init_log_std = config_.init_log_std,
+                .shared_trunk = config_.shared_trunk,
+                .activation = activation_from_string(config_.activation),
             });
         }
 
@@ -163,21 +213,24 @@ void Trainer::training_loop() {
         // Create rollout buffer
         buffer_ = std::make_unique<RolloutBuffer>(RolloutBuffer::Config{
             .buffer_size = config_.rollout_length,
-            .num_envs = config_.num_envs,
-            .obs_size = obs_size,
+            .num_envs = n,
+            .obs_size = obs_size_,
             .action_space = act_space,
             .gamma = config_.gamma,
             .gae_lambda = config_.gae_lambda,
         });
 
         // Initialize episode tracking
-        current_ep_rewards_.resize(config_.num_envs, 0.0f);
+        current_ep_rewards_.assign(n, 0.0f);
+        current_ep_lengths_.assign(n, 0);
+        discounted_returns_.assign(n, 0.0);
 
         // Notify callbacks
         for (auto& cb : callbacks_) cb->on_training_start(*this);
 
         // Reset all environments
         auto observations = envs_->reset_all(config_.seed);
+        auto inputs = policy_inputs(observations, true);
 
         // Training loop
         while (!stop_requested_ &&
@@ -196,38 +249,20 @@ void Trainer::training_loop() {
             for (int32_t step = 0; step < config_.rollout_length; step++) {
                 if (stop_requested_) break;
 
-                // Stack observations into a batch tensor
-                std::vector<float> obs_batch;
-                obs_batch.reserve(config_.num_envs * obs_size);
-                for (auto& obs : observations) {
-                    obs_batch.insert(obs_batch.end(), obs.data.begin(), obs.data.end());
-                }
-
-                torch::Tensor obs_tensor;
-                {
-                    std::lock_guard lock(policy_mutex_);
-                    obs_tensor = torch::from_blob(
-                        obs_batch.data(),
-                        {config_.num_envs, obs_size},
-                        torch::kFloat32
-                    ).clone();
-                }
-
                 // Forward pass (no grad)
                 torch::Tensor action_tensor, log_prob_tensor, value_tensor;
                 {
                     torch::NoGradGuard no_grad;
                     std::lock_guard lock(policy_mutex_);
-                    auto out = policy_->forward(obs_tensor);
-                    value_tensor = out.value.squeeze(-1);
+                    auto out = policy_->forward(batch_tensor(inputs, n));
+                    value_tensor = out.value.squeeze(-1).contiguous();
 
-                    bool continuous = std::holds_alternative<BoxSpace>(act_space);
                     if (continuous) {
                         auto mean = out.action_logits;
                         auto log_std = out.log_std;
                         auto std_val = log_std.exp();
                         auto noise = torch::randn_like(mean);
-                        action_tensor = mean + std_val * noise;
+                        action_tensor = (mean + std_val * noise).contiguous();
 
                         auto diff = action_tensor - mean;
                         log_prob_tensor = (-0.5f * (diff / std_val).pow(2)
@@ -239,78 +274,107 @@ void Trainer::training_loop() {
                         auto log_probs_all = torch::log_softmax(out.action_logits, 1);
                         log_prob_tensor = log_probs_all.gather(
                             1, action_tensor.unsqueeze(1)).squeeze(1);
+                        action_tensor = action_tensor.to(torch::kInt32).contiguous();
                     }
+                    log_prob_tensor = log_prob_tensor.contiguous();
                 }
+                const float* values = value_tensor.data_ptr<float>();
+                const float* log_probs = log_prob_tensor.data_ptr<float>();
 
                 // Convert actions to hne::Action and step environments
                 std::vector<Action> actions;
-                bool continuous = std::holds_alternative<BoxSpace>(act_space);
-                for (int32_t e = 0; e < config_.num_envs; e++) {
-                    if (continuous) {
-                        int32_t act_dim = action_tensor.size(1);
-                        std::vector<float> act_vec(act_dim);
-                        for (int32_t d = 0; d < act_dim; d++) {
-                            act_vec[d] = action_tensor[e][d].item<float>();
-                        }
-                        actions.push_back(Action::continuous(std::move(act_vec)));
-                    } else {
-                        actions.push_back(Action::discrete(
-                            action_tensor[e].item<int32_t>()));
+                actions.reserve(n);
+                if (continuous) {
+                    const int32_t act_dim = static_cast<int32_t>(action_tensor.size(1));
+                    const float* a = action_tensor.data_ptr<float>();
+                    for (int32_t e = 0; e < n; e++) {
+                        actions.push_back(Action::continuous(
+                            std::vector<float>(a + e * act_dim, a + (e + 1) * act_dim)));
+                    }
+                } else {
+                    const int32_t* a = action_tensor.data_ptr<int32_t>();
+                    for (int32_t e = 0; e < n; e++) {
+                        actions.push_back(Action::discrete(a[e]));
                     }
                 }
 
                 auto results = envs_->step_all(actions);
 
-                // Store transitions
-                for (int32_t e = 0; e < config_.num_envs; e++) {
-                    buffer_->add(
-                        observations[e],
-                        actions[e],
-                        results[e].reward,
-                        results[e].terminated || results[e].truncated,
-                        value_tensor[e].item<float>(),
-                        log_prob_tensor[e].item<float>()
-                    );
+                // Rewards as the critic learns them: scaled, and with the value
+                // of the state a time limit cut off added back in.
+                std::vector<float> rewards(n);
+                for (int32_t e = 0; e < n; e++) {
+                    rewards[e] = results[e].reward;
+                    if (config_.normalize_rewards) {
+                        discounted_returns_[e] = discounted_returns_[e] * config_.gamma + results[e].reward;
+                    }
+                }
+                if (config_.normalize_rewards) {
+                    std::vector<float> rows(discounted_returns_.begin(), discounted_returns_.end());
+                    ret_rms_.update(rows, n);
+                    const double sd = std::sqrt(ret_rms_.var()[0] + RunningMeanStd::kEpsilon);
+                    for (auto& r : rewards) {
+                        r = static_cast<float>(std::clamp(r / sd, -static_cast<double>(config_.clip_rewards),
+                                                          static_cast<double>(config_.clip_rewards)));
+                    }
+                }
+                std::vector<int32_t> cut;
+                std::vector<Tensor> cut_obs;
+                for (int32_t e = 0; e < n; e++) {
+                    if (results[e].truncated && !results[e].terminated &&
+                        results[e].final_observation.numel() == obs_size_) {
+                        cut.push_back(e);
+                        cut_obs.push_back(results[e].final_observation);
+                    }
+                }
+                if (!cut.empty()) {
+                    auto rows = policy_inputs(cut_obs, false);
+                    torch::NoGradGuard no_grad;
+                    std::lock_guard lock(policy_mutex_);
+                    auto v = policy_->forward(batch_tensor(rows, static_cast<int32_t>(cut.size())))
+                                 .value.squeeze(-1).contiguous();
+                    for (size_t k = 0; k < cut.size(); k++) {
+                        rewards[cut[k]] += config_.gamma * v.data_ptr<float>()[k];
+                    }
+                }
 
-                    // Episode tracking
+                // Store transitions
+                for (int32_t e = 0; e < n; e++) {
+                    Tensor stored(std::vector<float>(inputs.begin() + e * obs_size_,
+                                                     inputs.begin() + (e + 1) * obs_size_),
+                                  {obs_size_});
+                    const bool ended = results[e].terminated || results[e].truncated;
+                    buffer_->add(stored, actions[e], rewards[e], ended, values[e], log_probs[e]);
+
+                    // Episode tracking, in the environment's own rewards
                     current_ep_rewards_[e] += results[e].reward;
-                    if (results[e].terminated || results[e].truncated) {
+                    current_ep_lengths_[e]++;
+                    if (ended) {
                         episode_rewards_.push_back(current_ep_rewards_[e]);
-                        episode_lengths_.push_back(
-                            static_cast<float>(step + 1)); // approximate
+                        episode_lengths_.push_back(static_cast<float>(current_ep_lengths_[e]));
                         current_ep_rewards_[e] = 0.0f;
+                        current_ep_lengths_[e] = 0;
+                        discounted_returns_[e] = 0.0;
                     }
 
                     // Auto-reset already handled by VectorizedEnv
-                    observations[e] = results[e].observation;
+                    observations[e] = std::move(results[e].observation);
                 }
+                inputs = policy_inputs(observations, true);
 
-                total_timesteps_ += config_.num_envs;
+                total_timesteps_ += n;
                 for (auto& cb : callbacks_) cb->on_step(*this, total_timesteps_);
             }
 
             if (stop_requested_) break;
 
             // Compute last values for GAE bootstrap
-            std::vector<float> last_values(config_.num_envs);
+            std::vector<float> last_values(n);
             {
-                std::vector<float> obs_batch;
-                obs_batch.reserve(config_.num_envs * obs_size);
-                for (auto& obs : observations) {
-                    obs_batch.insert(obs_batch.end(), obs.data.begin(), obs.data.end());
-                }
-
                 torch::NoGradGuard no_grad;
                 std::lock_guard lock(policy_mutex_);
-                auto obs_t = torch::from_blob(
-                    obs_batch.data(),
-                    {config_.num_envs, obs_size},
-                    torch::kFloat32
-                ).clone();
-                auto out = policy_->forward(obs_t);
-                for (int32_t e = 0; e < config_.num_envs; e++) {
-                    last_values[e] = out.value[e][0].item<float>();
-                }
+                auto v = policy_->forward(batch_tensor(inputs, n)).value.squeeze(-1).contiguous();
+                std::copy(v.data_ptr<float>(), v.data_ptr<float>() + n, last_values.begin());
             }
 
             buffer_->compute_returns_and_advantages(last_values);
@@ -399,21 +463,18 @@ void Trainer::run_evaluation() {
 Trainer::EvalResult Trainer::evaluate(IEnvironment& eval_env, bool deterministic,
                                        int32_t max_steps) {
     auto obs = eval_env.reset();
-    int32_t obs_size = obs.numel();
+    if (obs_size_ == 0) obs_size_ = obs.numel();
     float total_reward = 0.0f;
     int32_t steps = 0;
+    const bool continuous = std::holds_alternative<BoxSpace>(eval_env.action_space());
 
     for (int32_t step = 0; step < max_steps; step++) {
-        torch::Tensor obs_t;
         torch::Tensor action_t;
-        bool continuous = std::holds_alternative<BoxSpace>(eval_env.action_space());
-
         {
+            auto rows = policy_inputs({obs}, false);
             torch::NoGradGuard no_grad;
             std::lock_guard lock(policy_mutex_);
-            obs_t = torch::from_blob(obs.data.data(), {1, obs_size},
-                                      torch::kFloat32).clone();
-            auto out = policy_->forward(obs_t);
+            auto out = policy_->forward(batch_tensor(rows, 1));
 
             if (continuous) {
                 if (deterministic) {
@@ -422,6 +483,7 @@ Trainer::EvalResult Trainer::evaluate(IEnvironment& eval_env, bool deterministic
                     auto std_val = out.log_std.exp();
                     action_t = out.action_logits + std_val * torch::randn_like(out.action_logits);
                 }
+                action_t = action_t.contiguous();
             } else {
                 if (deterministic) {
                     action_t = out.action_logits.argmax(1);
@@ -429,19 +491,16 @@ Trainer::EvalResult Trainer::evaluate(IEnvironment& eval_env, bool deterministic
                     auto probs = torch::softmax(out.action_logits, 1);
                     action_t = probs.multinomial(1).squeeze(1);
                 }
+                action_t = action_t.to(torch::kInt32).contiguous();
             }
         }
 
         Action action;
         if (continuous) {
-            int32_t act_dim = action_t.size(1);
-            std::vector<float> act_vec(act_dim);
-            for (int32_t d = 0; d < act_dim; d++) {
-                act_vec[d] = action_t[0][d].item<float>();
-            }
-            action = Action::continuous(std::move(act_vec));
+            const float* a = action_t.data_ptr<float>();
+            action = Action::continuous(std::vector<float>(a, a + action_t.size(1)));
         } else {
-            action = Action::discrete(action_t[0].item<int32_t>());
+            action = Action::discrete(action_t.data_ptr<int32_t>()[0]);
         }
 
         auto result = eval_env.step(action);
@@ -458,6 +517,22 @@ Trainer::EvalResult Trainer::evaluate(IEnvironment& eval_env, bool deterministic
     };
 }
 
+RunningMeanStd Trainer::observation_normalizer() const {
+    return config_.normalize_observations ? obs_rms_ : RunningMeanStd{};
+}
+
+nlohmann::json Trainer::policy_meta() const {
+    nlohmann::json meta;
+    if (auto* mlp = dynamic_cast<const MLPPolicy*>(policy_.get())) {
+        meta["activation"] = to_string(mlp->activation());
+    }
+    if (config_.normalize_observations) {
+        meta["obs_norm"] = obs_rms_;
+        meta["clip_observations"] = config_.clip_observations;
+    }
+    return meta;
+}
+
 bool Trainer::save_checkpoint(const std::string& path) const {
     if (!policy_ || !algorithm_) return false;
     auto* ppo = dynamic_cast<PPO*>(algorithm_.get());
@@ -469,6 +544,7 @@ bool Trainer::save_checkpoint(const std::string& path) const {
             .iteration = current_iteration_.load(),
             .total_timesteps = total_timesteps_.load(),
             .config = config_,
+            .normalizers = {{"obs", obs_rms_}, {"ret", ret_rms_}},
         });
 }
 
@@ -483,6 +559,8 @@ bool Trainer::load_checkpoint(const std::string& path) {
     current_iteration_ = data.iteration;
     total_timesteps_ = data.total_timesteps;
     config_ = data.config;
+    if (data.normalizers.contains("obs")) data.normalizers.at("obs").get_to(obs_rms_);
+    if (data.normalizers.contains("ret")) data.normalizers.at("ret").get_to(ret_rms_);
     return true;
 }
 
@@ -493,7 +571,19 @@ bool Trainer::export_policy(const std::string& path) const {
         path, *policy_,
         envs_->observation_space(),
         envs_->action_space(),
-        flat_size(envs_->observation_space()));
+        flat_size(envs_->observation_space()),
+        policy_meta());
+}
+
+bool Trainer::export_policy_json(const std::string& path) const {
+    if (!policy_ || !envs_) return false;
+    std::lock_guard lock(policy_mutex_);
+    return checkpoint::export_policy_json(
+        path, *policy_,
+        envs_->observation_space(),
+        envs_->action_space(),
+        flat_size(envs_->observation_space()),
+        policy_meta());
 }
 
 } // namespace hne

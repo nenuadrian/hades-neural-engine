@@ -79,13 +79,16 @@ endif()
 
 add_library(hne_core STATIC
     src/core/environment.cpp
+    src/core/normalizer.cpp
+    src/core/policy_net.cpp
     src/core/types.cpp
 )
+find_package(Threads REQUIRED)
 target_include_directories(hne_core PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     $<INSTALL_INTERFACE:include>
 )
-target_link_libraries(hne_core PUBLIC nlohmann_json::nlohmann_json)
+target_link_libraries(hne_core PUBLIC nlohmann_json::nlohmann_json Threads::Threads)
 
 # ── hne_training (optional, requires LibTorch) ──────────────────────────────
 

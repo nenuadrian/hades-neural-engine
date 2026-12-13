@@ -4,6 +4,8 @@
 #include "core/types.hpp"
 #include "core/environment.hpp"
 #include "core/agent.hpp"
+#include "core/normalizer.hpp"
+#include "core/policy_net.hpp"
 
 // Training (requires HNE_TRAINING define and LibTorch)
 #include "core/policy.hpp"

@@ -10,6 +10,18 @@ namespace hne {
 struct TrainerConfig {
     // Environment
     int32_t num_envs = 8;
+    // Threads stepping the environments (1 steps them on the training thread).
+    int32_t num_threads = 1;
+    // LibTorch's intra-op threads for the network (0 leaves LibTorch's default).
+    int32_t torch_threads = 0;
+
+    // Normalisation. Observations are normalised by a running mean and variance
+    // that ship with exported policies, and rewards are scaled by the running
+    // deviation of the discounted return, as Stable-Baselines3's VecNormalize does.
+    bool normalize_observations = false;
+    bool normalize_rewards = false;
+    float clip_observations = 10.0f;
+    float clip_rewards = 10.0f;
 
     // Rollout
     int32_t rollout_length = 2048;
@@ -25,6 +37,9 @@ struct TrainerConfig {
 
     // Policy network
     std::vector<int32_t> hidden_sizes = {64, 64};
+    bool shared_trunk = true;
+    std::string activation = "tanh";  // tanh, elu or relu
+    float init_log_std = 0.0f;
 
     // PPO hyperparameters
     PPOConfig ppo;

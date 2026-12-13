@@ -36,6 +36,11 @@ bool save(const std::string& path,
         std::memcpy(config_tensor.data_ptr(), config_str.data(), config_str.size());
         archive.write("meta.config", config_tensor);
 
+        std::string norm_str = data.normalizers.dump();
+        auto norm_tensor = torch::zeros({static_cast<int64_t>(norm_str.size())}, torch::kByte);
+        std::memcpy(norm_tensor.data_ptr(), norm_str.data(), norm_str.size());
+        archive.write("meta.normalizers", norm_tensor);
+
         archive.save_to(path);
         return true;
     } catch (const std::exception& e) {
@@ -73,6 +78,13 @@ bool load(const std::string& path,
         auto config_json = nlohmann::json::parse(config_str);
         from_json(config_json, data.config);
 
+        // Checkpoints from before normalisation have none.
+        torch::Tensor norm_t;
+        if (archive.try_read("meta.normalizers", norm_t)) {
+            std::string norm_str(static_cast<char*>(norm_t.data_ptr()), norm_t.numel());
+            data.normalizers = nlohmann::json::parse(norm_str);
+        }
+
         return true;
     } catch (const std::exception& e) {
         std::cerr << "[HNE] Checkpoint load error: " << e.what() << std::endl;
@@ -84,7 +96,8 @@ bool export_policy(const std::string& path,
                    IPolicy& policy,
                    const SpaceSpec& obs_space,
                    const SpaceSpec& act_space,
-                   int32_t obs_size) {
+                   int32_t obs_size,
+                   const nlohmann::json& extra_meta) {
     try {
         policy.eval();
         torch::serialize::OutputArchive archive;
@@ -105,6 +118,7 @@ bool export_policy(const std::string& path,
         to_json(meta["act_space"], act_space);
         meta["obs_size"] = obs_size;
         meta["format"] = "hne_native_policy_v1";
+        for (const auto& [key, value] : extra_meta.items()) meta[key] = value;
 
         std::map<int32_t, int32_t> hidden_sizes;
         for (const auto& p : policy.named_parameters()) {
@@ -140,6 +154,67 @@ bool export_policy(const std::string& path,
         return true;
     } catch (const std::exception& e) {
         std::cerr << "[HNE] Policy export error: " << e.what() << std::endl;
+        return false;
+    }
+}
+
+namespace {
+
+nlohmann::json layer_json(const torch::Tensor& weight, const torch::Tensor& bias) {
+    auto w = weight.detach().to(torch::kFloat32).contiguous();
+    auto b = bias.detach().to(torch::kFloat32).contiguous();
+    const float* wp = w.data_ptr<float>();
+    const float* bp = b.data_ptr<float>();
+    return {
+        {"in", w.size(1)},
+        {"out", w.size(0)},
+        {"weight", std::vector<float>(wp, wp + w.numel())},
+        {"bias", std::vector<float>(bp, bp + b.numel())},
+    };
+}
+
+} // namespace
+
+bool export_policy_json(const std::string& path,
+                        IPolicy& policy,
+                        const SpaceSpec& obs_space,
+                        const SpaceSpec& act_space,
+                        int32_t obs_size,
+                        const nlohmann::json& extra_meta) {
+    try {
+        std::map<std::string, torch::Tensor> params;
+        for (const auto& p : policy.named_parameters()) params[p.key()] = p.value();
+
+        // The actor's trunk is "shared.<i>.weight" for the Linear at index i of
+        // the Sequential (activations sit between them), then "actor_head".
+        std::map<int32_t, std::string> trunk;
+        for (const auto& [name, _] : params) {
+            if (name.rfind("shared.", 0) != 0 || !name.ends_with(".weight")) continue;
+            trunk.emplace(std::stoi(name.substr(7, name.find('.', 7) - 7)),
+                          name.substr(0, name.size() - 7));
+        }
+        if (!params.contains("actor_head.weight")) {
+            throw std::runtime_error("policy has no actor_head");
+        }
+
+        nlohmann::json j;
+        j["format"] = "hne_policy_json_v1";
+        to_json(j["obs_space"], obs_space);
+        to_json(j["act_space"], act_space);
+        j["obs_size"] = obs_size;
+        j["activation"] = "tanh";
+        for (const auto& [key, value] : extra_meta.items()) j[key] = value;
+        j["layers"] = nlohmann::json::array();
+        for (const auto& [_, prefix] : trunk) {
+            j["layers"].push_back(layer_json(params.at(prefix + ".weight"), params.at(prefix + ".bias")));
+        }
+        j["layers"].push_back(layer_json(params.at("actor_head.weight"), params.at("actor_head.bias")));
+
+        std::ofstream f(path);
+        f << j.dump();
+        return static_cast<bool>(f);
+    } catch (const std::exception& e) {
+        std::cerr << "[HNE] Policy JSON export error: " << e.what() << std::endl;
         return false;
     }
 }

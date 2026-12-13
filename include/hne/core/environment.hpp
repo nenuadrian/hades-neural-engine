@@ -40,13 +40,17 @@ public:
 
 // ── Vectorized environment ─────────────────────────────────────────────────
 // Runs N independent environment instances. Used by the Trainer for
-// parallel rollout collection. Auto-resets terminated environments.
+// parallel rollout collection. Auto-resets environments whose episode ended,
+// keeping the last observation in StepResult::final_observation.
+// With num_threads > 1, reset_all and step_all split the environments among
+// that many threads, so each environment must be safe to step on another
+// thread than the one that made it, while different instances step at once.
 
 class VectorizedEnv {
 public:
     using EnvFactory = std::function<std::unique_ptr<IEnvironment>()>;
 
-    VectorizedEnv(EnvFactory factory, int32_t num_envs);
+    VectorizedEnv(EnvFactory factory, int32_t num_envs, int32_t num_threads = 1);
     ~VectorizedEnv();
 
     VectorizedEnv(const VectorizedEnv&) = delete;
@@ -59,10 +63,15 @@ public:
     std::vector<Tensor> reset_all(int32_t seed = -1);
     std::vector<StepResult> step_all(const std::vector<Action>& actions);
 
+    [[nodiscard]] int32_t num_threads() const;
+
 private:
+    class Pool;
+
     std::vector<std::unique_ptr<IEnvironment>> envs_;
     SpaceSpec obs_space_;
     SpaceSpec act_space_;
+    std::unique_ptr<Pool> pool_;
 };
 
 } // namespace hne

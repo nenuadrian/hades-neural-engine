@@ -14,6 +14,15 @@ namespace hne {
 void to_json(nlohmann::json& j, const TrainerConfig& c) {
     j = {
         {"num_envs", c.num_envs},
+        {"num_threads", c.num_threads},
+        {"torch_threads", c.torch_threads},
+        {"normalize_observations", c.normalize_observations},
+        {"normalize_rewards", c.normalize_rewards},
+        {"clip_observations", c.clip_observations},
+        {"clip_rewards", c.clip_rewards},
+        {"shared_trunk", c.shared_trunk},
+        {"activation", c.activation},
+        {"init_log_std", c.init_log_std},
         {"rollout_length", c.rollout_length},
         {"gamma", c.gamma},
         {"gae_lambda", c.gae_lambda},
@@ -30,6 +39,15 @@ void to_json(nlohmann::json& j, const TrainerConfig& c) {
 
 void from_json(const nlohmann::json& j, TrainerConfig& c) {
     if (j.contains("num_envs")) j.at("num_envs").get_to(c.num_envs);
+    if (j.contains("num_threads")) j.at("num_threads").get_to(c.num_threads);
+    if (j.contains("torch_threads")) j.at("torch_threads").get_to(c.torch_threads);
+    if (j.contains("normalize_observations")) j.at("normalize_observations").get_to(c.normalize_observations);
+    if (j.contains("normalize_rewards")) j.at("normalize_rewards").get_to(c.normalize_rewards);
+    if (j.contains("clip_observations")) j.at("clip_observations").get_to(c.clip_observations);
+    if (j.contains("clip_rewards")) j.at("clip_rewards").get_to(c.clip_rewards);
+    if (j.contains("shared_trunk")) j.at("shared_trunk").get_to(c.shared_trunk);
+    if (j.contains("activation")) j.at("activation").get_to(c.activation);
+    if (j.contains("init_log_std")) j.at("init_log_std").get_to(c.init_log_std);
     if (j.contains("rollout_length")) j.at("rollout_length").get_to(c.rollout_length);
     if (j.contains("gamma")) j.at("gamma").get_to(c.gamma);
     if (j.contains("gae_lambda")) j.at("gae_lambda").get_to(c.gae_lambda);
