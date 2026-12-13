@@ -122,4 +122,20 @@ void from_json(const nlohmann::json& j, SpaceSpec& s) {
     }
 }
 
+std::string to_string(Activation a) {
+    switch (a) {
+        case Activation::Tanh: return "tanh";
+        case Activation::ELU: return "elu";
+        case Activation::ReLU: return "relu";
+    }
+    return "tanh";
+}
+
+Activation activation_from_string(const std::string& name) {
+    if (name == "tanh") return Activation::Tanh;
+    if (name == "elu") return Activation::ELU;
+    if (name == "relu") return Activation::ReLU;
+    throw std::runtime_error("Unknown activation: " + name);
+}
+
 } // namespace hne

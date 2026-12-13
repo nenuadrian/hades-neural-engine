@@ -16,7 +16,7 @@ Three static libraries with increasing dependency weight:
 
 | Library | Dependency | Purpose |
 |---------|-----------|---------|
-| `hne_core` | nlohmann/json | Types, interfaces (`IEnvironment`, `IAgent`, `SpaceSpec`, `Tensor`) |
+| `hne_core` | nlohmann/json | Types, interfaces (`IEnvironment`, `IAgent`, `SpaceSpec`, `Tensor`), threaded `VectorizedEnv`, `RunningMeanStd`, and `PolicyNet`, which runs an exported policy without LibTorch |
 | `hne_training` | hne_core + LibTorch | PPO trainer, MLPPolicy, RolloutBuffer, checkpointing |
 | `hne_inference` | hne_core + LibTorch | TorchScript policy loading, single/batched evaluation |
 | `hne_imgui` | hne_core + ImGui | Training config editor, metrics dashboard, reward curves |

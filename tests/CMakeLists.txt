@@ -11,6 +11,10 @@ add_executable(hne_test_types test_types.cpp)
 target_link_libraries(hne_test_types PRIVATE hne_core GTest::gtest_main)
 add_test(NAME hne_types COMMAND hne_test_types)
 
+add_executable(hne_test_core_runtime test_core_runtime.cpp)
+target_link_libraries(hne_test_core_runtime PRIVATE hne_core GTest::gtest_main)
+add_test(NAME hne_core_runtime COMMAND hne_test_core_runtime)
+
 # Training tests (require LibTorch)
 if(HNE_BUILD_TRAINING)
     add_executable(hne_test_replay_buffer test_replay_buffer.cpp)
@@ -20,6 +24,10 @@ if(HNE_BUILD_TRAINING)
     add_executable(hne_test_ppo test_ppo.cpp)
     target_link_libraries(hne_test_ppo PRIVATE hne_training GTest::gtest_main)
     add_test(NAME hne_ppo COMMAND hne_test_ppo)
+
+    add_executable(hne_test_policy_export test_policy_export.cpp)
+    target_link_libraries(hne_test_policy_export PRIVATE hne_training GTest::gtest_main)
+    add_test(NAME hne_policy_export COMMAND hne_test_policy_export)
 endif()
 
 # Inference tests (require LibTorch)

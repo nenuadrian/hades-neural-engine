@@ -34,6 +34,16 @@ struct BoxSpace {
 
 using SpaceSpec = std::variant<DiscreteSpace, MultiDiscreteSpace, BoxSpace>;
 
+// Hidden-layer activation of an MLP policy, saved with exported policies.
+enum class Activation : uint8_t {
+    Tanh,
+    ELU,
+    ReLU
+};
+
+[[nodiscard]] std::string to_string(Activation a);
+[[nodiscard]] Activation activation_from_string(const std::string& name);
+
 [[nodiscard]] int32_t flat_size(const SpaceSpec& spec);
 
 // ── Tensor ─────────────────────────────────────────────────────────────────
@@ -79,6 +89,10 @@ struct StepResult {
     bool terminated = false;
     bool truncated = false;
     nlohmann::json info;
+    // Set by VectorizedEnv when it resets an environment that ended: the
+    // observation the episode ended on, while `observation` is the new
+    // episode's first. The trainer bootstraps a truncated episode's value from it.
+    Tensor final_observation;
 };
 
 // ── JSON serialization ─────────────────────────────────────────────────────
