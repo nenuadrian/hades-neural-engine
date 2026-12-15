@@ -1,8 +1,20 @@
 # Hades Neural Engine (HNE)
 
-[![docs](https://github.com/nenuadrian/hades-neural-engine/actions/workflows/docs.yml/badge.svg)](https://github.com/nenuadrian/hades-neural-engine/actions/workflows/docs.yml) [![Build and Test](https://github.com/nenuadrian/hades-neural-engine/actions/workflows/build.yml/badge.svg)](https://github.com/nenuadrian/hades-neural-engine/actions/workflows/build.yml)
-
 C++20 reinforcement learning library for training and deploying neural network policies in game engines. An example engine making use of HNE is [Hades](https://github.com/nenuadrian/hades-game-engine), a custom C++ game engine built for research and prototyping.
+
+<p align="center">
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#building">Build locally</a> ·
+  <a href="#architecture">Explore the architecture</a> ·
+  <a href="#algorithms">Algorithms</a> ·
+  <a href="https://nenuadrian.github.io/hades-neural-engine/">Documentation</a> ·
+  <a href="https://nanommo.nenuadrian.com">Used in nanoMMO</a>
+</p>
+
+<div align="center">
+  <a href="https://github.com/nenuadrian/hades-neural-engine/actions/workflows/build.yml"><img src="https://github.com/nenuadrian/hades-neural-engine/actions/workflows/build.yml/badge.svg" alt="Build and Test"></a>
+  <a href="https://github.com/nenuadrian/hades-neural-engine/actions/workflows/docs.yml"><img src="https://github.com/nenuadrian/hades-neural-engine/actions/workflows/docs.yml/badge.svg" alt="Docs"></a>
+</div>
 
 ### Projects using HNE
 
