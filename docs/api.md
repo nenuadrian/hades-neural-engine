@@ -44,6 +44,21 @@ This page is a high-level map of the public headers shipped by HNE.
 - `include/hne/inference/batch_evaluator.hpp`
   Declares a helper for batched runtime evaluation.
 
+## Shaders
+
+- `include/hne/shaders/device.hpp`
+  Declares `Device`, `Buffer`, `Encoder`, `Kernel` and the timed encoders that report GPU time.
+- `include/hne/shaders/matmul.hpp`
+  Declares the tiled, cooperative and mixed-precision matrix products.
+- `include/hne/shaders/gpt2.hpp`
+  Declares `GPT2`, its parameter layout, AdamW and the readers for llm.c checkpoints and debug states.
+- `include/hne/shaders/muon.hpp`
+  Declares `Muon` and its hierarchical settings.
+- `include/hne/shaders/nanochat.hpp`
+  Declares `NanoChat` and the reader for its PyTorch reference state.
+- `include/hne/shaders/data.hpp`
+  Declares `Rng`, `TokenFile`, `Tokenizer` and `sample_token`.
+
 ## ImGui
 
 - `include/hne/imgui/training_widgets.hpp`

@@ -79,3 +79,44 @@ jobs:
           fi
 
           ctest --test-dir build --build-config Release --output-on-failure
+
+  shaders:
+    name: shaders on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - macos-latest
+          - windows-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      # hne_shaders fetches slang-rhi, which downloads a Slang release (57 to 76 MB) at configure time.
+      - name: Configure
+        shell: bash
+        run: >
+          cmake -S . -B build-shaders
+          -DCMAKE_BUILD_TYPE=Release
+          -DHNE_BUILD_SHADERS=ON
+          -DHNE_BUILD_TESTS=ON
+          -DHNE_BUILD_EXAMPLES=ON
+
+      - name: Build
+        shell: bash
+        run: cmake --build build-shaders --config Release --parallel
+
+      # The runners have no GPU for Vulkan or CUDA, which leaves the tests of the file formats, while the
+      # kernel tests run where Metal reports a device.
+      - name: Run tests
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" != "macOS" ]; then
+            export HNE_SHADERS_TEST_BACKEND=none
+          fi
+          ctest --test-dir build-shaders --build-config Release --output-on-failure -R hne_shaders

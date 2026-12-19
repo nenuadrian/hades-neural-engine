@@ -1,0 +1,80 @@
+// fp32 matrix product on cooperative matrices, C = A B + beta * C, with beta either 0 or 1, batched over the z
+// dimension of the dispatch.
+// A subgroup of 32 threads computes a 32 x 32 tile of C as a 4 x 4 grid of 8 x 8 accumulators, and a threadgroup of
+// WM x WN subgroups covers (32 WM) x (32 WN). Fragments load straight from device memory, row-major or column-major as
+// the layout flags below say, which covers the NN, NT and TN products of a linear layer and of attention. C has row
+// stride ldc, and batch z starts at (z / bInner) * outer + (z % bInner) * inner in each operand. causal = 1 skips
+// output tiles above the diagonal, 2 stops the K loop at the diagonal for a lower-triangular A, and 3 starts it at the
+// diagonal for an upper-triangular A. M must be a multiple of 32 WM, N of 32 WN, and K of 8.
+// On Metal the 8 x 8 cooperative matrices become simdgroup_matrix. The loops carry [ForceUnroll], which unrolls them
+// inside Slang, since arrays of matrices indexed at run time fall out of registers and run 7 times slower.
+
+#define A_COL {A_COL}
+#define B_COL {B_COL}
+#define WM {WM}
+#define WN {WN}
+
+using namespace linalg;
+
+typealias MatA = CoopMat<float, MemoryScope.Subgroup, 8, 8, CoopMatMatrixUse.MatrixA>;
+typealias MatB = CoopMat<float, MemoryScope.Subgroup, 8, 8, CoopMatMatrixUse.MatrixB>;
+typealias MatC = CoopMat<float, MemoryScope.Subgroup, 8, 8, CoopMatMatrixUse.MatrixAccumulator>;
+
+[shader("compute")]
+[numthreads(32 * WM * WN, 1, 1)]
+void matmul_coop(uint3 gid: SV_GroupID, uint3 lt: SV_GroupThreadID,
+                 uniform RWStructuredBuffer<float> A, uniform RWStructuredBuffer<float> B,
+                 uniform RWStructuredBuffer<float> C, uniform uint aOff, uniform uint bOff, uniform uint cOff,
+                 uniform uint M, uniform uint N, uniform uint K, uniform uint lda, uniform uint ldb, uniform uint ldc,
+                 uniform float beta, uniform uint bInner, uniform uint aSO, uniform uint aSI, uniform uint bSO,
+                 uniform uint bSI, uniform uint cSO, uniform uint cSI, uniform uint causal)
+{
+    uint sg = lt.x / 32;
+    uint m0 = gid.y * (32 * WM) + (sg / WN) * 32;
+    uint n0 = gid.x * (32 * WN) + (sg % WN) * 32;
+    if (causal == 1 && n0 >= m0 + 32)
+        return;
+    uint zo = gid.z / bInner;
+    uint zi = gid.z % bInner;
+    uint aBase = aOff + zo * aSO + zi * aSI;
+    uint bBase = bOff + zo * bSO + zi * bSI;
+    uint cBase = cOff + zo * cSO + zi * cSI;
+    uint kBegin = causal == 3 ? m0 : 0;
+    uint kEnd = causal == 2 ? min(K, m0 + 32) : K;
+
+    MatC acc[4][4];
+    [ForceUnroll] for (uint i = 0; i < 4; i++)
+        [ForceUnroll] for (uint j = 0; j < 4; j++)
+            acc[i][j] = beta != 0.0
+                ? MatC.Load<CoopMatMatrixLayout.RowMajor>(C, cBase + (m0 + 8 * i) * ldc + n0 + 8 * j, ldc)
+                : MatC(0.0);
+
+    for (uint k = kBegin; k < kEnd; k += 8)
+    {
+        MatA a[4];
+        MatB b[4];
+        [ForceUnroll] for (uint i = 0; i < 4; i++)
+        {
+#if A_COL
+            a[i] = MatA.Load<CoopMatMatrixLayout.ColumnMajor>(A, aBase + k * lda + m0 + 8 * i, lda);
+#else
+            a[i] = MatA.Load<CoopMatMatrixLayout.RowMajor>(A, aBase + (m0 + 8 * i) * lda + k, lda);
+#endif
+        }
+        [ForceUnroll] for (uint j = 0; j < 4; j++)
+        {
+#if B_COL
+            b[j] = MatB.Load<CoopMatMatrixLayout.ColumnMajor>(B, bBase + (n0 + 8 * j) * ldb + k, ldb);
+#else
+            b[j] = MatB.Load<CoopMatMatrixLayout.RowMajor>(B, bBase + k * ldb + n0 + 8 * j, ldb);
+#endif
+        }
+        [ForceUnroll] for (uint i = 0; i < 4; i++)
+            [ForceUnroll] for (uint j = 0; j < 4; j++)
+                acc[i][j] = coopMatMulAdd<float, false>(a[i], b[j], acc[i][j]);
+    }
+
+    [ForceUnroll] for (uint i = 0; i < 4; i++)
+        [ForceUnroll] for (uint j = 0; j < 4; j++)
+            acc[i][j].Store<CoopMatMatrixLayout.RowMajor>(C, cBase + (m0 + 8 * i) * ldc + n0 + 8 * j, ldc);
+}

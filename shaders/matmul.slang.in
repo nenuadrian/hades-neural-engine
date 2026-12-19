@@ -1,0 +1,134 @@
+// Tiled fp32 matrix product, C = alpha * A B + beta * C, batched over the z dimension of the dispatch.
+// A is M x K and B is K x N, both read through strides, which covers the NN, NT and TN layouts that a linear layer
+// and attention need in training. C has row stride ldc. Batch z starts at (z / bInner) * outer + (z % bInner) * inner
+// in each operand, which addresses one (batch, head) pair of attention without copies.
+// causal = 1 skips output tiles above the diagonal, 2 stops the K loop at the diagonal for a lower-triangular A, and 3
+// starts it at the diagonal for an upper-triangular A. The Python side fills in the tile sizes and layout flags below.
+
+#define BM {BM}
+#define BN {BN}
+#define BK {BK}
+#define TM {TM}
+#define TN {TN}
+#define A_K_CONTIG {A_K_CONTIG}
+#define B_N_CONTIG {B_N_CONTIG}
+#define TX (BN / TN)
+#define TY (BM / TM)
+#define NT (TX * TY)
+
+RWStructuredBuffer<float> A;
+RWStructuredBuffer<float> B;
+RWStructuredBuffer<float> C;
+uniform uint aOff;
+uniform uint bOff;
+uniform uint cOff;
+uniform uint M;
+uniform uint N;
+uniform uint K;
+uniform uint sAm;
+uniform uint sAk;
+uniform uint sBk;
+uniform uint sBn;
+uniform float alpha;
+uniform float beta;
+uniform uint ldc;
+uniform uint bInner;
+uniform uint aSO;
+uniform uint aSI;
+uniform uint bSO;
+uniform uint bSI;
+uniform uint cSO;
+uniform uint cSI;
+uniform uint causal;
+
+groupshared float As[BK][BM + 4];
+groupshared float Bs[BK][BN + 4];
+
+[shader("compute")]
+[numthreads(TX, TY, 1)]
+void matmul(uint3 gid: SV_GroupID, uint3 lt: SV_GroupThreadID)
+{
+    uint tx = lt.x;
+    uint ty = lt.y;
+    uint tid = ty * TX + tx;
+    uint m0 = gid.y * BM;
+    uint n0 = gid.x * BN;
+    if (causal == 1 && n0 >= m0 + BM)
+        return;
+    uint zo = gid.z / bInner;
+    uint zi = gid.z % bInner;
+    uint aBase = aOff + zo * aSO + zi * aSI;
+    uint bBase = bOff + zo * bSO + zi * bSI;
+    uint cBase = cOff + zo * cSO + zi * cSI;
+    uint kBegin = causal == 3 ? (m0 / BK) * BK : 0;
+    uint kEnd = causal == 2 ? min(K, m0 + BM) : K;
+
+    float acc[TM][TN];
+    [unroll] for (uint i = 0; i < TM; i++)
+        [unroll] for (uint j = 0; j < TN; j++)
+            acc[i][j] = 0.0;
+
+    for (uint k0 = kBegin; k0 < kEnd; k0 += BK)
+    {
+        // Neighboring threads read neighboring addresses of A and B in both layouts.
+        [unroll] for (uint r = 0; r < (BM * BK) / NT; r++)
+        {
+            uint i = tid + r * NT;
+#if A_K_CONTIG
+            uint mm = i / BK;
+            uint kk = i % BK;
+#else
+            uint kk = i / BM;
+            uint mm = i % BM;
+#endif
+            uint gm = m0 + mm;
+            uint gk = k0 + kk;
+            As[kk][mm] = (gm < M && gk < K) ? A[aBase + gm * sAm + gk * sAk] : 0.0;
+        }
+        [unroll] for (uint r = 0; r < (BK * BN) / NT; r++)
+        {
+            uint i = tid + r * NT;
+#if B_N_CONTIG
+            uint kk = i / BN;
+            uint nn = i % BN;
+#else
+            uint nn = i / BK;
+            uint kk = i % BK;
+#endif
+            uint gk = k0 + kk;
+            uint gn = n0 + nn;
+            Bs[kk][nn] = (gk < K && gn < N) ? B[bBase + gk * sBk + gn * sBn] : 0.0;
+        }
+        GroupMemoryBarrierWithGroupSync();
+
+        [unroll] for (uint kk = 0; kk < BK; kk++)
+        {
+            float a[TM];
+            float b[TN];
+            [unroll] for (uint i = 0; i < TM; i++)
+                a[i] = As[kk][ty + i * TY];
+            [unroll] for (uint j = 0; j < TN; j++)
+                b[j] = Bs[kk][tx + j * TX];
+            [unroll] for (uint i = 0; i < TM; i++)
+                [unroll] for (uint j = 0; j < TN; j++)
+                    acc[i][j] += a[i] * b[j];
+        }
+        GroupMemoryBarrierWithGroupSync();
+    }
+
+    [unroll] for (uint i = 0; i < TM; i++)
+    {
+        uint m = m0 + ty + i * TY;
+        [unroll] for (uint j = 0; j < TN; j++)
+        {
+            uint n = n0 + tx + j * TX;
+            if (m < M && n < N)
+            {
+                float v = alpha * acc[i][j];
+                if (beta != 0.0)
+                    v += beta * C[cBase + m * ldc + n];
+                C[cBase + m * ldc + n] = v;
+            }
+        }
+    }
+}

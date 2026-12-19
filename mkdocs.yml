@@ -43,6 +43,8 @@ nav:
   - Architecture: architecture.md
   - Training: training.md
   - Inference: inference.md
+  - Shader Training: shaders.md
+  - Shader Examples: shader-examples.md
   - Examples: examples.md
   - API Overview: api.md
 

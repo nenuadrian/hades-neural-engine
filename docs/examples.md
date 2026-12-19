@@ -17,6 +17,12 @@ cmake -B build \
 cmake --build build
 ```
 
+## Shader Training
+
+The examples of `hne_shaders` build with `HNE_BUILD_SHADERS=ON` and need no LibTorch. They check GPT-2 against llm.c
+and nanochat against PyTorch, train on TinyStories, benchmark a training step and run two world-model loops, and
+[Shader Examples](shader-examples.md) covers them.
+
 ## Suggested Reading Order
 
 If you are new to the codebase, this order tends to work well:

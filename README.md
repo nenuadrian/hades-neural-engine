@@ -24,7 +24,7 @@ C++20 reinforcement learning library for training and deploying neural network p
 
 ## Architecture
 
-Three static libraries with increasing dependency weight:
+The static libraries below range from light to heavy dependencies, and `hne_shaders` stands apart from LibTorch.
 
 | Library | Dependency | Purpose |
 |---------|-----------|---------|
@@ -32,6 +32,7 @@ Three static libraries with increasing dependency weight:
 | `hne_training` | hne_core + LibTorch | PPO trainer, MLPPolicy, RolloutBuffer, checkpointing |
 | `hne_inference` | hne_core + LibTorch | TorchScript policy loading, single/batched evaluation |
 | `hne_imgui` | hne_core + ImGui | Training config editor, metrics dashboard, reward curves |
+| `hne_shaders` | hne_core + slang-rhi (fetches Slang) | Transformer training in Slang compute shaders on Metal, Vulkan and CUDA, with GPT-2 as llm.c trains it, the nanochat transformer, AdamW and Muon |
 
 ## Quick Start
 
@@ -97,6 +98,23 @@ runtime.load("my_policy.pt");
 auto agent = runtime.create_agent(entity_id);
 auto action = agent->act(observation, /*deterministic=*/true);
 ```
+
+### Train a Transformer with Shaders
+
+`hne_shaders` trains transformers with compute shaders written in Slang, which run on Apple GPUs through Metal and on
+NVIDIA GPUs through Vulkan or CUDA, from the same kernel source. Its examples check GPT-2 against llm.c and the nanochat
+model against PyTorch, train both on TinyStories, time a step against llm.c, SlangPy and PyTorch, and run two loops in
+which a world model learns inside the frame loop of a game.
+
+```bash
+cmake -B build -DHNE_BUILD_SHADERS=ON -DHNE_BUILD_EXAMPLES=ON
+cmake --build build
+python examples/tinystories/prepare.py --out data/tinystories
+build/examples/tinystories_train --data data/tinystories --model nanochat --device metal --steps 4000
+```
+
+See [Shader Training](https://nenuadrian.github.io/hades-neural-engine/shaders/) and
+[Shader Examples](https://nenuadrian.github.io/hades-neural-engine/shader-examples/) in the documentation.
 
 ## Building
 

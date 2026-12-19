@@ -6,3 +6,5 @@ build/**
 .venv/
 .venv-docs/
 site/
+build-*/
+__pycache__/
