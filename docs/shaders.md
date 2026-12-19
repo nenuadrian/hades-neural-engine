@@ -24,7 +24,8 @@ ctest --test-dir build -R hne_shaders
 Configuring fetches slang-rhi at commit `1a97687`, the revision that SlangPy 0.43.1 ships, which downloads the
 Slang 2026.12 release for the host (57 MB on macOS, 77 MB on Linux) along with the Vulkan headers and metal-cpp. The
 kernels were checked with that compiler, and `HNE_SLANG_RHI_SOURCE_DIR` points the build at a local checkout of
-slang-rhi in place of the download. At run time Metal needs macOS on Apple silicon, Vulkan needs the Vulkan loader and
+slang-rhi in place of the download. On Linux the Vulkan backend of slang-rhi needs the Xlib headers (`libx11-dev` on Debian and
+Ubuntu) at build time. At run time Metal needs macOS on Apple silicon, Vulkan needs the Vulkan loader and
 a driver, and CUDA needs the NVIDIA driver and NVRTC from a CUDA toolkit, which slang-rhi loads to compile kernels. On
 Windows the build copies the Slang DLLs next to each executable.
 

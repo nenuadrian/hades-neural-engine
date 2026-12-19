@@ -97,7 +97,12 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v4
 
-      # hne_shaders fetches slang-rhi, which downloads a Slang release (57 to 76 MB) at configure time.
+      # The Vulkan backend of slang-rhi includes the Xlib headers on Linux.
+      - name: Install X11 headers
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libx11-dev
+
+      # hne_shaders fetches slang-rhi, which downloads a Slang release (57 to 77 MB) at configure time.
       - name: Configure
         shell: bash
         run: >
