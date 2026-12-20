@@ -12,7 +12,7 @@
 namespace hne::shaders {
 
 // The matrix product kernels. Tiled is a 64 x 64 fp32 tile product that runs everywhere, Coop runs fp32 on 8 x 8
-// cooperative matrices (the Apple matrix units through Metal's simdgroup matrices), and Mixed rounds A and B to
+// cooperative matrices (Metal's simdgroup matrices on Apple GPUs), and Mixed rounds A and B to
 // bf16 for 16 x 16 x 16 cooperative matrices with fp32 accumulation (NVIDIA tensor cores through CUDA or Vulkan).
 enum class MatMulKind { Tiled, Coop, Mixed };
 

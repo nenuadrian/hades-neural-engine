@@ -489,6 +489,9 @@ double Device::gpu_ms(uint64_t id) {
     wait(id);
 #if defined(__APPLE__)
     if (t.command_buffer) {
+        // The fence can signal before the command buffer is marked complete, and until then its GPU start and end
+        // times read as zero, which gave steps of 0 ms and, with the start alone missing, of days.
+        reinterpret_cast<void (*)(void*, SEL)>(objc_msgSend)(t.command_buffer, sel_registerName("waitUntilCompleted"));
         auto seconds = reinterpret_cast<double (*)(void*, SEL)>(objc_msgSend);
         double start = seconds(t.command_buffer, sel_registerName("GPUStartTime"));
         double end = seconds(t.command_buffer, sel_registerName("GPUEndTime"));

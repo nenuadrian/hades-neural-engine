@@ -19,6 +19,7 @@ if(HNE_BUILD_SHADERS)
         hne_shaders_runtime(${t})
     endforeach()
 
+    add_subdirectory(matmul)
     add_subdirectory(worldmodel)
     add_subdirectory(catch)
 endif()

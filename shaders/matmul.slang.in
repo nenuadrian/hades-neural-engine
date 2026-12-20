@@ -3,7 +3,7 @@
 // and attention need in training. C has row stride ldc. Batch z starts at (z / bInner) * outer + (z % bInner) * inner
 // in each operand, which addresses one (batch, head) pair of attention without copies.
 // causal = 1 skips output tiles above the diagonal, 2 stops the K loop at the diagonal for a lower-triangular A, and 3
-// starts it at the diagonal for an upper-triangular A. The Python side fills in the tile sizes and layout flags below.
+// starts it at the diagonal for an upper-triangular A. The C++ side fills in the tile sizes and layout flags below.
 
 #define BM {BM}
 #define BN {BN}

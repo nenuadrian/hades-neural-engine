@@ -188,6 +188,14 @@ public:
 
     [[nodiscard]] size_t n_params() const { return gpt2_ ? gpt2_->n_params() : nano_->n_params(); }
     std::vector<float> params() { return dev_.read(gpt2_ ? gpt2_->p : nano_->p); }
+    // Replaces the parameters with saved ones, such as the <name>.bin of an earlier run of the same shape.
+    void load(std::span<const float> p) {
+        if (p.size() != n_params()) {
+            throw std::invalid_argument("expected " + std::to_string(n_params()) + " parameters, got " +
+                                        std::to_string(p.size()));
+        }
+        dev_.upload(gpt2_ ? gpt2_->p : nano_->p, p);
+    }
 
 private:
     void eval_sampler(Encoder& enc, std::span<const int32_t> tok) {

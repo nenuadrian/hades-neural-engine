@@ -79,7 +79,7 @@ and the optimizers, as the world-model examples do with patches of frames.
 | Kind | Backends | Arithmetic |
 | --- | --- | --- |
 | `Tiled` | Metal, Vulkan, CUDA | fp32 on 64 x 64 tiles in workgroup memory |
-| `Coop` | Metal | fp32 on 8 x 8 simdgroup matrices, the matrix units of Apple GPUs |
+| `Coop` | Metal | fp32 on Metal's 8 x 8 simdgroup matrices |
 | `Mixed` | Vulkan and CUDA on NVIDIA | bf16 inputs with fp32 accumulation on 16 x 16 x 16 cooperative matrices (tensor cores), with launch plans tuned on an RTX 4090 and a fallback to `Tiled` for calls the plans do not cover |
 
 ## Optimizers

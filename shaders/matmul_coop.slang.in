@@ -7,7 +7,7 @@
 // output tiles above the diagonal, 2 stops the K loop at the diagonal for a lower-triangular A, and 3 starts it at the
 // diagonal for an upper-triangular A. M must be a multiple of 32 WM, N of 32 WN, and K of 8.
 // On Metal the 8 x 8 cooperative matrices become simdgroup_matrix. The loops carry [ForceUnroll], which unrolls them
-// inside Slang, since arrays of matrices indexed at run time fall out of registers and run 7 times slower.
+// inside Slang, since arrays of matrices indexed at run time spill out of registers and run 7 times slower.
 
 #define A_COL {A_COL}
 #define B_COL {B_COL}
