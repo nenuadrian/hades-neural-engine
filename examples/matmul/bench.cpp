@@ -1,7 +1,7 @@
 // Times the matrix products of hne_shaders on two square matrices of random numbers and checks the results against
 // the CPU. The naive kernel beside this file gives each element of C to one thread, the tiled product stages tiles of
-// A and B in workgroup memory, the coop product runs on 8 x 8 cooperative matrices (the matrix units of Apple GPUs
-// through Metal), and the mixed product rounds A and B to bf16 for the tensor cores of NVIDIA GPUs.
+// A and B in workgroup memory, the coop product runs on 8 x 8 cooperative matrices (Metal's simdgroup matrices on
+// Apple GPUs), and the mixed product rounds A and B to bf16 for the tensor cores of NVIDIA GPUs.
 //
 //   matmul_bench --device metal --n 2048 --kinds naive,tiled,coop
 
