@@ -199,6 +199,8 @@ if(HNE_BUILD_SHADERS)
     add_library(hne_shaders STATIC
         src/shaders/device.cpp
         src/shaders/matmul.cpp
+        src/shaders/gpt2.cpp
+        src/shaders/data.cpp
     )
     target_compile_definitions(hne_shaders PUBLIC
         HNE_SHADERS

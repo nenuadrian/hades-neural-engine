@@ -7,5 +7,9 @@ endif()
 
 # Shader training examples, on Metal, Vulkan or CUDA through hne_shaders
 if(HNE_BUILD_SHADERS)
+    add_executable(gpt2_check_llmc gpt2/check_llmc.cpp)
+    target_link_libraries(gpt2_check_llmc PRIVATE hne_shaders)
+    hne_shaders_runtime(gpt2_check_llmc)
+
     add_subdirectory(matmul)
 endif()
