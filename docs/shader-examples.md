@@ -10,6 +10,7 @@ default) and `--mm tiled`, `coop` or `mixed` for the matrix product.
 | `nanochat_check` | `examples/nanochat/check.cpp`, `reference.py` | checks the nanochat model and its optimizer against PyTorch in float64 |
 | `tinystories_train` | `examples/tinystories/train.cpp`, `prepare.py` | trains GPT-2 or nanochat on TinyStories and samples stories |
 | `shaders_bench` | `examples/bench/bench.cpp` | times a training step and splits it into CPU encoding and GPU time |
+| `matmul_bench` | `examples/matmul/bench.cpp`, `naive.slang` | times the matrix products on two square matrices and checks them against the CPU |
 | `worldmodel_loop` | `examples/worldmodel/loop.cpp` | a transformer that learns to predict the frames of a particle world inside the frame loop |
 | `catch_agent` | `examples/catch/catch.cpp` | an agent that learns a world model of a catch game while it plays and plans with it |
 
@@ -87,6 +88,8 @@ with cosine decay to a tenth. `--optim muon` hands the block matrices to Muon, w
 nanochat model of the same shape, 49M parameters with its untied head, with nanochat's optimizer, whose learning rates
 follow the same schedule as fractions of their peaks. The log goes to `runs/<name>.jsonl` with one JSON record per
 line, the final parameters to `runs/<name>.bin`, and the prompt for the samples is "Once upon a time".
+`--init runs/<name>.bin` starts from the parameters of an earlier run of the same model, and with `--steps 0` it
+evaluates them and samples a story without training.
 
 On the L40S through Vulkan with the bf16 product, 10,000 steps at batch 16 x 256 (41M tokens), with a peak rate of
 6e-4, 100 warm-up steps, cosine decay to a tenth and no weight decay, gave the validation losses below. The SlangPy
@@ -109,6 +112,28 @@ and at step 10,000 it continues the prompt as follows.
 
 > Once upon a time, in a bright sunny day, there was a little girl named Sally. Sally was very excited because she had
 > a new notebook. She could not wait to get her notebook and draw pictures of her family.
+
+## Matrix Products
+
+`matmul_bench` multiplies two square matrices of random numbers with the products named in `--kinds`, takes the median
+GPU time of 10 runs after a warm-up run, and compares 256 elements of the result with a product in double precision on
+the CPU. The naive kernel in `examples/matmul/naive.slang` gives each element of the result to one thread, which reads
+a row of A and a column of B from device memory, while the tiled product stages tiles of both in workgroup memory and
+the coop product runs on 8 x 8 cooperative matrices.
+
+```bash
+build/examples/matmul_bench --device metal --n 2048 --kinds naive,tiled,coop
+```
+
+The error is the largest difference from the CPU over the 256 elements, divided by their root mean square. On the
+Apple M4 Pro at n = 2048 the tiled product ran 3.8 times as fast as the naive kernel, and the coop product 2.4 times as
+fast as the tiled one.
+
+| Product | Time | GFLOP/s | Error |
+| --- | --- | --- | --- |
+| naive | 31.2 ms | 551 | 3.6e-6 |
+| tiled | 8.21 ms | 2,094 | 3.6e-6 |
+| coop | 3.48 ms | 4,939 | 3.6e-6 |
 
 ## Benchmark
 
@@ -138,7 +163,9 @@ vocabulary 256) at batch 4 x 64. Times are in ms per step.
 
 The Mac rows give the range over two runs, and SlangPy reads no GPU timestamps on Metal. The PyTorch rows are the
 median step of the same GPT-2 in PyTorch 2.16.0 on MPS in eager mode, synchronized after each step, from
-`compare_pytorch.py` of the prototype.
+`compare_pytorch.py` of the prototype. `examples/bench/pytorch_step.py` times the same GPT-2 d6 step in PyTorch
+outside the prototype, with GPT-2 initialization and AdamW on one batch of random tokens, and in a later session it
+gave a median step of 224.6 ms on MPS, while `shaders_bench` with the coop product took 260.8 ms.
 
 | Model | Product | Implementation | Encode | GPU | Step | Pipelined |
 | --- | --- | --- | --- | --- | --- | --- |

@@ -5,12 +5,14 @@
 //   tinystories_train --data data/tinystories --device metal --steps 4000
 //   tinystories_train --data data/tinystories --model nanochat --device vulkan --steps 4000
 //   tinystories_train --data data/tinystories --optim muon --tile 128 --period 0 --tile-scale spectral
+//   tinystories_train --data data/tinystories --init runs/<name>.bin --steps 0
 //
 // The default GPT-2 is the d6 shape of llm.c (6 layers, width 384, 6 heads, the GPT-2 vocabulary padded to 50304),
 // about 30M parameters with the tied embedding, trained by AdamW with a peak rate of 1e-3 after 100 warm-up steps and
 // cosine decay to a tenth. The nanochat model takes the same shape with its untied head and nanochat's optimizer,
 // whose learning rates follow the same schedule as fractions of their peaks. Logs go to <out>/<name>.jsonl, one JSON
-// record per line, with the final parameters beside them as raw fp32 in <name>.bin.
+// record per line, with the final parameters beside them as raw fp32 in <name>.bin. --init starts from the parameters
+// of such a file, and with --steps 0 the run evaluates them and samples a story.
 
 #include "../common/args.hpp"
 #include "../common/lm.hpp"
@@ -71,10 +73,20 @@ int main(int argc, char** argv) {
     int sample_every = args.integer("sample-every", 1000);
     std::string prompt = args.str("prompt", "Once upon a time");
     std::string name = args.str("name", "");
+    std::string init = args.str("init", "");
     args.check_unused();
 
     Device dev(backend);
     examples::LM lm(dev, o);
+    if (!init.empty()) {
+        std::ifstream f(init, std::ios::binary | std::ios::ate);
+        if (!f) throw std::runtime_error("cannot open " + init);
+        std::vector<float> p(static_cast<size_t>(f.tellg()) / sizeof(float));
+        f.seekg(0);
+        f.read(reinterpret_cast<char*>(p.data()), static_cast<std::streamsize>(p.size() * sizeof(float)));
+        lm.load(p);
+        if (name.empty()) name = std::filesystem::path(init).stem().string() + "-resumed";
+    }
     TokenFile train((data / "TinyStoriesV2_train.bin").string()), val((data / "TinyStoriesV2_val.bin").string());
     Tokenizer tok((data / "gpt2_tokenizer.bin").string());
     std::vector<std::pair<std::vector<int32_t>, std::vector<int32_t>>> vb(static_cast<size_t>(eval_batches));
@@ -111,7 +123,7 @@ int main(int argc, char** argv) {
             std::printf("step %5d  val loss %.4f\n", step, vl);
             record({{"step", step}, {"tokens", step * tokens_per_step}, {"val_loss", vl}, {"elapsed", now() - t_start}});
         }
-        if (step > 0 && (step % sample_every == 0 || step == steps)) {
+        if ((step > 0 && step % sample_every == 0) || step == steps) {
             std::string text = generate(lm, tok, prompt, 200, o.T, srng);
             std::printf("--- sample at step %d\n%s\n---\n", step, text.c_str());
             record({{"step", step}, {"sample", text}});
