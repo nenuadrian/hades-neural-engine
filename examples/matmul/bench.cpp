@@ -1,8 +1,9 @@
 // Times the matrix products of hne_shaders on two square matrices of random numbers and checks the results against
-// the CPU. The naive kernel beside this file gives each element of C to one thread, and the tiled product stages tiles
-// of A and B in workgroup memory.
+// the CPU. The naive kernel beside this file gives each element of C to one thread, the tiled product stages tiles of
+// A and B in workgroup memory, and the coop product runs on 8 x 8 cooperative matrices (Metal's simdgroup matrices
+// on Apple GPUs).
 //
-//   matmul_bench --device metal --n 2048 --kinds naive,tiled
+//   matmul_bench --device metal --n 2048 --kinds naive,tiled,coop
 
 #include "../common/args.hpp"
 
@@ -25,7 +26,7 @@ int main(int argc, char** argv) {
     Backend backend = backend_from_string(args.str("device", to_string(default_backend())));
     uint32_t n = static_cast<uint32_t>(args.integer("n", 2048));
     int reps = args.integer("reps", 10);
-    std::string kinds = args.str("kinds", "naive,tiled");
+    std::string kinds = args.str("kinds", backend == Backend::Metal ? "naive,tiled,coop" : "naive,tiled");
     args.check_unused();
 
     // The search paths of the device start with the kernels of hne_shaders and add this folder, for naive.slang.

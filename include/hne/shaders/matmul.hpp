@@ -10,8 +10,9 @@
 
 namespace hne::shaders {
 
-// The matrix product kernels. Tiled is a 64 x 64 fp32 tile product that runs everywhere.
-enum class MatMulKind { Tiled };
+// The matrix product kernels. Tiled is a 64 x 64 fp32 tile product that runs everywhere, and Coop runs fp32 on 8 x 8
+// cooperative matrices (Metal's simdgroup matrices on Apple GPUs).
+enum class MatMulKind { Tiled, Coop };
 
 MatMulKind matmul_kind_from_string(const std::string& name);
 std::string to_string(MatMulKind kind);
@@ -63,6 +64,21 @@ public:
 private:
     Tile t_;
     Kernel kernel_;
+};
+
+// Needs M and N to be multiples of 32 and K a multiple of 8, with alpha 1 and beta 0 or 1. MoltenVK does not expose
+// cooperative matrices, which leaves this product to the Metal device on a Mac.
+class CoopMatMul : public MatMul {
+public:
+    CoopMatMul(Device& dev, bool a_k_contig, bool b_n_contig);
+    void operator()(Encoder& enc, const Buffer& A, const Buffer& B, const Buffer& C, uint32_t M, uint32_t N,
+                    uint32_t K, Strides sA, Strides sB, const GemmOptions& o = {}) override;
+
+private:
+    Kernel kernel(uint32_t WM, uint32_t WN);
+    Device& dev_;
+    int a_col_, b_col_;
+    std::map<std::pair<uint32_t, uint32_t>, Kernel> kernels_;
 };
 
 std::unique_ptr<MatMul> make_matmul(Device& dev, MatMulKind kind, bool a_k_contig, bool b_n_contig);
