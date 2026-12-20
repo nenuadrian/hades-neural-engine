@@ -1,11 +1,13 @@
-// Times a matrix product on two square matrices of random numbers and checks the result against the CPU. The naive
-// kernel beside this file gives each element of C to one thread.
+// Times the matrix products of hne_shaders on two square matrices of random numbers and checks the results against
+// the CPU. The naive kernel beside this file gives each element of C to one thread, and the tiled product stages tiles
+// of A and B in workgroup memory.
 //
-//   matmul_bench --device metal --n 2048
+//   matmul_bench --device metal --n 2048 --kinds naive,tiled
 
 #include "../common/args.hpp"
 
 #include <hne/shaders/device.hpp>
+#include <hne/shaders/matmul.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -23,7 +25,7 @@ int main(int argc, char** argv) {
     Backend backend = backend_from_string(args.str("device", to_string(default_backend())));
     uint32_t n = static_cast<uint32_t>(args.integer("n", 2048));
     int reps = args.integer("reps", 10);
-    std::string kinds = args.str("kinds", "naive");
+    std::string kinds = args.str("kinds", "naive,tiled");
     args.check_unused();
 
     // The search paths of the device start with the kernels of hne_shaders and add this folder, for naive.slang.
@@ -39,14 +41,17 @@ int main(int argc, char** argv) {
 
     std::stringstream list(kinds);
     for (std::string kind; std::getline(list, kind, ',');) {
-        if (kind != "naive") {
-            std::fprintf(stderr, "unknown kind %s\n", kind.c_str());
-            return 1;
+        std::function<void(Encoder&)> product;
+        std::unique_ptr<MatMul> mm;
+        if (kind == "naive") {
+            Kernel k = dev.kernel("naive", "matmul_naive");
+            product = [&, k](Encoder& enc) {
+                k.dispatch(enc, {n, n, 1}, {{"A", A}, {"B", B}, {"C", C}, {"M", n}, {"N", n}, {"K", n}});
+            };
+        } else {
+            mm = make_matmul(dev, matmul_kind_from_string(kind), true, true);
+            product = [&](Encoder& enc) { (*mm)(enc, A, B, C, n, n, n, {n, 1}, {n, 1}); };
         }
-        Kernel k = dev.kernel("naive", "matmul_naive");
-        std::function<void(Encoder&)> product = [&, k](Encoder& enc) {
-            k.dispatch(enc, {n, n, 1}, {{"A", A}, {"B", B}, {"C", C}, {"M", n}, {"N", n}, {"K", n}});
-        };
 
         // C starts at zero for each product, which keeps one product from passing the check with the result of
         // another. The first run compiles the kernel, and the timed runs after it measure the GPU alone.
