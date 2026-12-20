@@ -12,6 +12,8 @@ option(HNE_BUILD_WANDB "Build the Weights & Biases callback + panel (requires li
 option(HNE_BUILD_TESTS "Build unit tests" OFF)
 option(HNE_BUILD_EXAMPLES "Build example programs" OFF)
 option(HNE_AUTO_DETECT_TORCH "Auto-detect pip-installed PyTorch via `python -c 'import torch'`" ON)
+option(HNE_BUILD_SHADERS "Build hne_shaders, transformer training in Slang kernels on Metal, Vulkan and CUDA (fetches slang-rhi and Slang)" OFF)
+set(HNE_SLANG_RHI_SOURCE_DIR "" CACHE PATH "A checkout of slang-rhi to build hne_shaders against in place of the pinned download")
 
 # ── Dependencies ────────────────────────────────────────────────────────────
 
@@ -164,6 +166,63 @@ if(HNE_BUILD_WANDB)
             target_link_libraries(hne_wandb PUBLIC imgui)
         endif()
     endif()
+endif()
+
+# ── hne_shaders (optional, requires slang-rhi, which fetches Slang) ─────────
+
+if(HNE_BUILD_SHADERS)
+    # slang-rhi at the revision that SlangPy 0.43.1 ships, which compiles with Slang 2026.12, the compiler the kernels
+    # were checked with. Its tests, examples and the backends the kernels don't use stay off.
+    set(SLANG_RHI_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+    set(SLANG_RHI_BUILD_TESTS_WITH_GLFW OFF CACHE BOOL "" FORCE)
+    set(SLANG_RHI_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+    set(SLANG_RHI_INSTALL OFF CACHE BOOL "" FORCE)
+    set(SLANG_RHI_ENABLE_WGPU OFF CACHE BOOL "" FORCE)
+    set(SLANG_RHI_ENABLE_D3D11 OFF CACHE BOOL "" FORCE)
+    set(SLANG_RHI_ENABLE_D3D12 OFF CACHE BOOL "" FORCE)
+    set(SLANG_RHI_ENABLE_CPU OFF CACHE BOOL "" FORCE)
+    set(SLANG_RHI_ENABLE_OPTIX OFF CACHE BOOL "" FORCE)
+    set(SLANG_RHI_ENABLE_NVAPI OFF CACHE BOOL "" FORCE)
+    set(SLANG_RHI_ENABLE_AFTERMATH OFF CACHE BOOL "" FORCE)
+    set(SLANG_RHI_FETCH_DXC OFF CACHE BOOL "" FORCE)
+    set(SLANG_RHI_FETCH_SLANG_VERSION "2026.12" CACHE STRING "" FORCE)
+    if(HNE_SLANG_RHI_SOURCE_DIR)
+        add_subdirectory(${HNE_SLANG_RHI_SOURCE_DIR} ${CMAKE_BINARY_DIR}/_deps/slang_rhi-build)
+    else()
+        include(FetchContent)
+        FetchContent_Declare(slang_rhi
+            GIT_REPOSITORY https://github.com/shader-slang/slang-rhi.git
+            GIT_TAG 1a9768741246b1f356116d5dfa305933034ce049)
+        FetchContent_MakeAvailable(slang_rhi)
+    endif()
+
+    add_library(hne_shaders STATIC
+        src/shaders/device.cpp
+    )
+    target_compile_definitions(hne_shaders PUBLIC
+        HNE_SHADERS
+        HNE_SHADER_DIR="${CMAKE_CURRENT_SOURCE_DIR}/shaders")
+    target_link_libraries(hne_shaders PUBLIC hne_core slang-rhi slang)
+    if(WIN32)
+        # keeps the min and max macros of windows.h, which Slang headers can pull in, away from std::min and std::max
+        target_compile_definitions(hne_shaders PUBLIC NOMINMAX)
+    endif()
+    if(APPLE)
+        # GPU times of Metal command buffers, read through the Objective-C runtime
+        target_link_libraries(hne_shaders PRIVATE "-framework CoreFoundation" objc)
+    endif()
+
+    # On Windows an executable finds the Slang DLLs beside it, and this copies them there after a build. Elsewhere
+    # the build tree reaches the shared libraries through the run path.
+    function(hne_shaders_runtime target)
+        if(WIN32)
+            file(GLOB _slang_dlls "${SLANG_RHI_SLANG_BINARY_DIR}/bin/*.dll")
+            if(_slang_dlls)
+                add_custom_command(TARGET ${target} POST_BUILD
+                    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${_slang_dlls} $<TARGET_FILE_DIR:${target}>)
+            endif()
+        endif()
+    endfunction()
 endif()
 
 # ── Tests ───────────────────────────────────────────────────────────────────
