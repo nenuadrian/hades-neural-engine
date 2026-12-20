@@ -200,6 +200,8 @@ if(HNE_BUILD_SHADERS)
         src/shaders/device.cpp
         src/shaders/matmul.cpp
         src/shaders/gpt2.cpp
+        src/shaders/muon.cpp
+        src/shaders/nanochat.cpp
         src/shaders/data.cpp
     )
     target_compile_definitions(hne_shaders PUBLIC

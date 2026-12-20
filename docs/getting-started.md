@@ -32,6 +32,8 @@ target_link_libraries(MyRuntime PRIVATE hne_core hne_inference)
 | `HNE_BUILD_TRAINING` | `OFF` | Enables training components that depend on LibTorch |
 | `HNE_BUILD_INFERENCE` | `OFF` | Enables TorchScript inference support |
 | `HNE_BUILD_IMGUI_WIDGETS` | `OFF` | Builds optional ImGui widgets for training/editor flows |
+| `HNE_BUILD_SHADERS` | `OFF` | Builds `hne_shaders`, transformer training in Slang compute shaders, which fetches slang-rhi and Slang and needs no LibTorch ([Shader Training](shaders.md)) |
+| `HNE_SLANG_RHI_SOURCE_DIR` | empty | A local checkout of slang-rhi for `hne_shaders` in place of the pinned download |
 | `HNE_BUILD_TESTS` | `OFF` | Builds unit tests |
 | `HNE_BUILD_EXAMPLES` | `OFF` | Builds example programs |
 

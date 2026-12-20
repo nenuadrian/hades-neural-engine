@@ -8,6 +8,7 @@ Hades Neural Engine (HNE) is a C++20 reinforcement learning library for training
 - `hne_training` for PPO training, rollout collection, checkpointing, and metrics
 - `hne_inference` for TorchScript policy loading and runtime evaluation
 - `hne_imgui` for optional ImGui widgets used to inspect or drive training workflows
+- `hne_shaders` for training transformers with Slang compute shaders on Metal, Vulkan and CUDA, covered in [Shader Training](shaders.md)
 
 ## Library Layout
 
@@ -17,6 +18,7 @@ Hades Neural Engine (HNE) is a C++20 reinforcement learning library for training
 | `hne_training` | `hne_core` + LibTorch | PPO trainer, policy modules, checkpoints, metrics |
 | `hne_inference` | `hne_core` + LibTorch CPU | TorchScript policy loading and evaluation |
 | `hne_imgui` | `hne_core` + ImGui | Optional editor-facing widgets |
+| `hne_shaders` | `hne_core` + slang-rhi and Slang | Transformer training in compute shaders, GPT-2 and nanochat, AdamW and Muon |
 
 ## Quick Start
 
@@ -57,3 +59,4 @@ The main design choice in HNE is to keep the boundary between game code and ML t
 - Start with [Getting Started](getting-started.md) for build flags and local setup
 - Read [Architecture](architecture.md) for the module boundaries and main abstractions
 - Use [Training](training.md) and [Inference](inference.md) when integrating HNE into a project
+- Read [Shader Training](shaders.md) and [Shader Examples](shader-examples.md) to train transformers on the GPU without LibTorch

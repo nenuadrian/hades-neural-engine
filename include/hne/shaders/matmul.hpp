@@ -7,12 +7,14 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <tuple>
 
 namespace hne::shaders {
 
-// The matrix product kernels. Tiled is a 64 x 64 fp32 tile product that runs everywhere, and Coop runs fp32 on 8 x 8
-// cooperative matrices (Metal's simdgroup matrices on Apple GPUs).
-enum class MatMulKind { Tiled, Coop };
+// The matrix product kernels. Tiled is a 64 x 64 fp32 tile product that runs everywhere, Coop runs fp32 on 8 x 8
+// cooperative matrices (Metal's simdgroup matrices on Apple GPUs), and Mixed rounds A and B to
+// bf16 for 16 x 16 x 16 cooperative matrices with fp32 accumulation (NVIDIA tensor cores through CUDA or Vulkan).
+enum class MatMulKind { Tiled, Coop, Mixed };
 
 MatMulKind matmul_kind_from_string(const std::string& name);
 std::string to_string(MatMulKind kind);
@@ -79,6 +81,38 @@ private:
     Device& dev_;
     int a_col_, b_col_;
     std::map<std::pair<uint32_t, uint32_t>, Kernel> kernels_;
+};
+
+// bf16 inputs with fp32 accumulation on NVIDIA tensor cores, with the launch plans tuned on an RTX 4090. Calls that
+// the kernel can't take (alpha other than 1, beta other than 0 or 1, M or N not a multiple of 16, or a C row that
+// doesn't start 16-byte aligned) go to the fp32 tiled product, and fallbacks() counts them.
+class MixedMatMul : public MatMul {
+public:
+    MixedMatMul(Device& dev, bool a_k_contig, bool b_n_contig);
+    void operator()(Encoder& enc, const Buffer& A, const Buffer& B, const Buffer& C, uint32_t M, uint32_t N,
+                    uint32_t K, Strides sA, Strides sB, const GemmOptions& o = {}) override;
+    [[nodiscard]] int fallbacks() const { return fallbacks_; }
+
+private:
+    using Config = std::array<uint32_t, 5>;  // BM, BN, SGM, SGN, BK
+    struct Launch {
+        Kernel kernel;
+        std::array<uint32_t, 3> threads;
+        uint32_t m_fast;
+    };
+    Kernel kernel(const Config& c);
+    Config pick(uint32_t M, uint32_t N, uint32_t nb) const;
+
+    Device& dev_;
+    int a_kc_, b_nc_;
+    bool cuda_;
+    std::array<int, 2> smem_kc_;
+    int rne_, entry_;
+    std::vector<std::pair<Config, uint32_t>> plan_;
+    std::map<Config, Kernel> kernels_;
+    std::map<std::tuple<uint32_t, uint32_t, uint32_t>, Launch> launches_;
+    std::unique_ptr<TiledMatMul> fallback_;
+    int fallbacks_ = 0;
 };
 
 std::unique_ptr<MatMul> make_matmul(Device& dev, MatMulKind kind, bool a_k_contig, bool b_n_contig);

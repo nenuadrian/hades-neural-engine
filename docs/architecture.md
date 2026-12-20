@@ -41,6 +41,13 @@ The inference layer is responsible for:
 
 The optional ImGui layer provides editor-facing tooling. It is intentionally isolated so projects can opt into UI support without forcing it onto headless builds.
 
+### `hne_shaders`
+
+The optional shader layer trains transformers with compute shaders written in Slang, on Metal, Vulkan and CUDA from the
+same kernel source, through slang-rhi. It holds a device and buffer layer, the matrix products, GPT-2 and nanochat
+models whose passes are recorded as kernel dispatches, AdamW and Muon, and readers for the files of llm.c. It depends on
+`hne_core` alone among the HNE libraries, and [Shader Training](shaders.md) describes it.
+
 ## Core Abstractions
 
 | Type | Role |
