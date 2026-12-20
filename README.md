@@ -20,7 +20,7 @@ C++20 reinforcement learning library for training and deploying neural network p
 
 - [Hades Game Engine](https://github.com/nenuadrian/hades-game-engine/blob/main/examples/spark-duel/README.md)
 - [nanoMMO](https://nanommo.nenuadrian.com)
-
+- [Minimum Viable GPT](https://github.com/nenuadrian/mvGPT)
 
 ## Architecture
 
