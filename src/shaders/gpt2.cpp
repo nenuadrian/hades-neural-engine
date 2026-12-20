@@ -12,10 +12,15 @@ namespace hne::shaders {
 namespace {
 
 constexpr uint32_t kSubgroup = 32;  // row kernels give each row to one subgroup of this many lanes
+constexpr uint32_t kChunk = 32;     // rows per partial sum in the column-sum kernels
 
 const char* const kKernels[] = {
-    "fill",         "encoder_forward",   "layernorm_forward", "bias_add",
-    "gelu_forward", "residual_forward",  "attention_softmax", "softmax_crossentropy_forward",
+    "fill",           "encoder_forward",         "encoder_backward",
+    "layernorm_forward", "layernorm_backward_inp", "layernorm_params_partial",
+    "bias_partial",   "colsum_add",              "bias_add",
+    "gelu_forward",   "gelu_backward",           "residual_forward",
+    "attention_softmax", "attention_backward_softmax", "softmax_crossentropy_forward",
+    "softmax_crossentropy_backward", "adamw",  "adamw_seg",
 };
 
 }  // namespace
@@ -106,6 +111,10 @@ void GPT2::init(MatMulKind mm) {
     mm_nn = make_matmul(dev_, mm, true, true);
     mm_tn = make_matmul(dev_, mm, false, true);
     const size_t L = cfg_.L, C = cfg_.C, V = cfg_.V, NH = cfg_.NH, BT = size_t{B_} * T_, BTT = size_t{B_} * NH * T_ * T_;
+    size_t n = layout_.total();
+    g = dev_.buffer(n);
+    m = dev_.buffer(n);
+    v = dev_.buffer(n);
     tokens = dev_.buffer(BT);
     targets = dev_.buffer(BT);
     a = {{"encoded", dev_.buffer(BT * C)},     {"ln1", dev_.buffer(L * BT * C)},
@@ -119,6 +128,10 @@ void GPT2::init(MatMulKind mm) {
          {"lnf", dev_.buffer(BT * C)},         {"lnf_mean", dev_.buffer(BT)},
          {"lnf_rstd", dev_.buffer(BT)},        {"logits", dev_.buffer(BT * V)},
          {"probs", dev_.buffer(BT * V)},       {"losses", dev_.buffer(BT)}};
+    P_ = static_cast<uint32_t>((BT + kChunk - 1) / kChunk);
+    d = {{"x", dev_.buffer(BT * C)},         {"ln", dev_.buffer(BT * C)},     {"atty", dev_.buffer(BT * C)},
+         {"qkv", dev_.buffer(BT * 3 * C)},   {"fch", dev_.buffer(BT * 4 * C)}, {"att", dev_.buffer(BTT)},
+         {"logits", dev_.buffer(BT * V)},    {"pw", dev_.buffer(P_ * 4 * C)}, {"pb", dev_.buffer(P_ * 4 * C)}};
 }
 
 const Kernel& GPT2::kernel(const std::string& name) {
@@ -151,6 +164,23 @@ void GPT2::linear(Encoder& enc, const Buffer& out, uint32_t out_off, const Buffe
     }
 }
 
+void GPT2::linear_backward(Encoder& enc, const Buffer& dinp, const Buffer& dout, uint32_t dout_off, const Buffer& inp,
+                           uint32_t inp_off, std::string_view w, std::string_view b, uint32_t N, uint32_t IC,
+                           uint32_t OC, uint32_t layer) {
+    // dinp = dout W, dW += dout^T inp, db += colsum(dout)
+    (*mm_nn)(enc, dout, p, dinp, N, IC, OC, {OC, 1}, {IC, 1}, {.offs = {dout_off, po(w, layer), 0}});
+    (*mm_tn)(enc, dout, inp, g, OC, IC, N, {1, OC}, {IC, 1}, {.beta = 1.0f, .offs = {dout_off, inp_off, po(w, layer)}});
+    if (!b.empty()) {
+        k_["bias_partial"].dispatch(enc, OC * P_, {{"pb", d["pb"]}, {"dout", dout}, {"doutOff", dout_off}, {"N", N},
+                                                   {"C", OC}, {"chunk", kChunk}, {"P", P_}});
+        colsum(enc, d["pb"], po(b, layer), OC);
+    }
+}
+
+void GPT2::colsum(Encoder& enc, const Buffer& part, uint32_t off, uint32_t C) {
+    k_["colsum_add"].dispatch(enc, C, {{"g", g}, {"off", off}, {"part", part}, {"C", C}, {"P", P_}});
+}
+
 void GPT2::layernorm(Encoder& enc, const Buffer& out, uint32_t out_off, const Buffer& mean, const Buffer& rstd,
                      uint32_t stat_off, const Buffer& inp, uint32_t inp_off, std::string_view w, std::string_view b,
                      uint32_t layer) {
@@ -159,6 +189,24 @@ void GPT2::layernorm(Encoder& enc, const Buffer& out, uint32_t out_off, const Bu
                                      {{"out", out}, {"outOff", out_off}, {"mean", mean}, {"rstd", rstd},
                                       {"statOff", stat_off}, {"inp", inp}, {"inpOff", inp_off}, {"p", p},
                                       {"wOff", po(w, layer)}, {"bOff", po(b, layer)}, {"N", N}, {"C", C}});
+}
+
+void GPT2::layernorm_backward(Encoder& enc, const Buffer& dinp, float beta, const Buffer& dout, const Buffer& inp,
+                              uint32_t inp_off, const Buffer& mean, const Buffer& rstd, uint32_t stat_off,
+                              std::string_view w, std::string_view b, uint32_t layer) {
+    uint32_t N = B_ * T_, C = cfg_.C;
+    k_["layernorm_backward_inp"].dispatch(
+        enc, N * kSubgroup,
+        {{"dinp", dinp}, {"dinpOff", 0}, {"beta", beta}, {"p", p}, {"wOff", po(w, layer)}, {"dout", dout},
+         {"doutOff", 0}, {"inp", inp}, {"inpOff", inp_off}, {"mean", mean}, {"rstd", rstd}, {"statOff", stat_off},
+         {"N", N}, {"C", C}});
+    k_["layernorm_params_partial"].dispatch(
+        enc, C * P_,
+        {{"pw", d["pw"]}, {"pb", d["pb"]}, {"chunk", kChunk}, {"P", P_}, {"dout", dout}, {"doutOff", 0},
+         {"inp", inp}, {"inpOff", inp_off}, {"mean", mean}, {"rstd", rstd}, {"statOff", stat_off}, {"N", N},
+         {"C", C}});
+    colsum(enc, d["pw"], po(w, layer), C);
+    colsum(enc, d["pb"], po(b, layer), C);
 }
 
 void GPT2::attention_forward(Encoder& enc, uint32_t l) {
@@ -174,6 +222,26 @@ void GPT2::attention_forward(Encoder& enc, uint32_t l) {
     // Y = P V, with P lower triangular
     (*mm_nn)(enc, a["att"], a["qkv"], a["atty"], T, hs, T, {T, 1}, {3 * C, 1},
              {.offs = {oa, o3 + 2 * C, o1}, .ldc = C, .batch = heads(att, qkv, y), .causal = 2});
+}
+
+void GPT2::attention_backward(Encoder& enc, uint32_t l) {
+    uint32_t B = B_, T = T_, C = cfg_.C, NH = cfg_.NH, hs = C / NH;
+    uint32_t o3 = l * B * T * 3 * C, oa = l * B * NH * T * T;
+    std::array<uint32_t, 2> qkv{T * 3 * C, hs}, att{NH * T * T, T * T}, y{T * C, hs};
+    float scale = 1.0f / std::sqrt(static_cast<float>(hs));
+    // dP = dY V^T, then dS = scale * P * (dP - rowsum(P * dP))
+    (*mm_nt)(enc, d["atty"], a["qkv"], d["att"], T, T, hs, {C, 1}, {1, 3 * C},
+             {.offs = {0, o3 + 2 * C, 0}, .ldc = T, .batch = heads(y, qkv, att), .causal = 1});
+    k_["attention_backward_softmax"].dispatch(enc, B * NH * T * kSubgroup,
+                                              {{"datt", d["att"]}, {"dattOff", 0}, {"att", a["att"]}, {"attOff", oa},
+                                               {"rows", B * NH * T}, {"T", T}, {"scale", scale}});
+    // dQ = dS K, dK = dS^T Q and dV = P^T dY, written into their thirds of dqkv
+    (*mm_nn)(enc, d["att"], a["qkv"], d["qkv"], T, hs, T, {T, 1}, {3 * C, 1},
+             {.offs = {0, o3 + C, 0}, .ldc = 3 * C, .batch = heads(att, qkv, qkv), .causal = 2});
+    (*mm_tn)(enc, d["att"], a["qkv"], d["qkv"], T, hs, T, {1, T}, {3 * C, 1},
+             {.offs = {0, o3, C}, .ldc = 3 * C, .batch = heads(att, qkv, qkv), .causal = 3});
+    (*mm_tn)(enc, a["att"], d["atty"], d["qkv"], T, hs, T, {1, T}, {C, 1},
+             {.offs = {oa, 0, 2 * C}, .ldc = 3 * C, .batch = heads(att, y, qkv), .causal = 3});
 }
 
 void GPT2::forward(Encoder& enc) {
@@ -226,12 +294,123 @@ void GPT2::loss_forward(Encoder& enc) {
                                                  {"V", cfg_.V}, {"Vr", cfg_.vocab()}});
 }
 
+void GPT2::backward(Encoder& enc) {
+    fill(enc, g, 0, static_cast<uint32_t>(layout_.total()), 0.0f);
+    loss_backward(enc);
+    head_backward(enc);
+    blocks_backward(enc);
+    embed_backward(enc);
+}
+
+void GPT2::loss_backward(Encoder& enc) {
+    uint32_t BT = B_ * T_;
+    k_["softmax_crossentropy_backward"].dispatch(enc, BT * cfg_.V,
+                                                 {{"dlogits", d["logits"]}, {"probs", a["probs"]},
+                                                  {"targets", targets}, {"BT", BT}, {"V", cfg_.V},
+                                                  {"dloss", 1.0f / static_cast<float>(BT)}});
+}
+
+void GPT2::head_backward(Encoder& enc) {
+    uint32_t BT = B_ * T_, last = (cfg_.L - 1) * BT * cfg_.C;
+    linear_backward(enc, d["ln"], d["logits"], 0, a["lnf"], 0, "wte", "", BT, cfg_.C, cfg_.V);
+    layernorm_backward(enc, d["x"], 0.0f, d["ln"], a["res3"], last, a["lnf_mean"], a["lnf_rstd"], 0, "lnfw", "lnfb");
+}
+
+void GPT2::blocks_backward(Encoder& enc) {
+    uint32_t C = cfg_.C, BT = B_ * T_;
+    for (uint32_t l = cfg_.L; l-- > 0;) {
+        const Buffer& xbuf = l == 0 ? a["encoded"] : a["res3"];
+        uint32_t xoff = l == 0 ? 0 : (l - 1) * BT * C;
+        uint32_t o1 = l * BT * C, o4 = l * BT * 4 * C, os = l * BT;
+        // MLP block, with d["x"] holding the gradient of the block output
+        linear_backward(enc, d["fch"], d["x"], 0, a["fch_gelu"], o4, "fcprojw", "fcprojb", BT, 4 * C, C, l);
+        k_["gelu_backward"].dispatch(enc, BT * 4 * C, {{"dinp", d["fch"]}, {"dinpOff", 0}, {"inp", a["fch"]},
+                                                       {"inpOff", o4}, {"dout", d["fch"]}, {"doutOff", 0},
+                                                       {"n", BT * 4 * C}});
+        linear_backward(enc, d["ln"], d["fch"], 0, a["ln2"], o1, "fcw", "fcb", BT, C, 4 * C, l);
+        layernorm_backward(enc, d["x"], 1.0f, d["ln"], a["res2"], o1, a["ln2_mean"], a["ln2_rstd"], os, "ln2w",
+                           "ln2b", l);
+        // attention block, with d["x"] now holding the gradient of res2
+        linear_backward(enc, d["atty"], d["x"], 0, a["atty"], o1, "attprojw", "attprojb", BT, C, C, l);
+        attention_backward(enc, l);
+        linear_backward(enc, d["ln"], d["qkv"], 0, a["ln1"], o1, "qkvw", "qkvb", BT, C, 3 * C, l);
+        layernorm_backward(enc, d["x"], 1.0f, d["ln"], xbuf, xoff, a["ln1_mean"], a["ln1_rstd"], os, "ln1w", "ln1b",
+                           l);
+    }
+}
+
+void GPT2::embed_backward(Encoder& enc) {
+    uint32_t C = cfg_.C, BT = B_ * T_;
+    k_["encoder_backward"].dispatch(enc, BT * C, {{"g", g}, {"dout", d["x"]}, {"tokens", tokens},
+                                                  {"wteOff", po("wte")}, {"wpeOff", po("wpe")}, {"BT", BT},
+                                                  {"T", T_}, {"C", C}});
+}
+
+void GPT2::adamw(Encoder& enc, const AdamWParams& hp, const Ranges& ranges) {
+    int t = ++step_;
+    double bc1 = 1.0 - std::pow(hp.beta1, t);
+    double bc2 = 1.0 - std::pow(hp.beta2, t);
+    Ranges all = ranges.empty() ? Ranges{{0, layout_.total()}} : ranges;
+    for (auto [off, n] : all) {
+        k_["adamw"].dispatch(enc, static_cast<uint32_t>(n),
+                             {{"p", p}, {"g", g}, {"m", m}, {"v", v}, {"off", off}, {"n", n}, {"lr", hp.lr},
+                              {"beta1", hp.beta1}, {"beta2", hp.beta2}, {"eps", hp.eps}, {"wd", hp.wd}, {"bc1", bc1},
+                              {"bc2", bc2}});
+    }
+}
+
+void GPT2::adamw_seg(Encoder& enc, const AdamWParams& hp, const Ranges& ranges, uint32_t S) {
+    Ranges all = ranges.empty() ? Ranges{{0, layout_.total()}} : ranges;
+    size_t total = 0;
+    for (auto [off, n] : all) total += (n + S - 1) / S;
+    if (!vs_) vs_ = dev_.buffer(total);
+    int t = ++step_;
+    double bc1 = 1.0 - std::pow(hp.beta1, t);
+    double bc2 = 1.0 - std::pow(hp.beta2, t);
+    size_t vs_off = 0;
+    for (auto [off, n] : all) {
+        size_t k = (n + S - 1) / S;
+        k_["adamw_seg"].dispatch(enc, static_cast<uint32_t>(k * kSubgroup),
+                                 {{"p", p}, {"g", g}, {"m", m}, {"vs", vs_}, {"off", off}, {"n", n},
+                                  {"vsOff", vs_off}, {"S", S}, {"lr", hp.lr}, {"beta1", hp.beta1},
+                                  {"beta2", hp.beta2}, {"eps", hp.eps}, {"wd", hp.wd}, {"bc1", bc1}, {"bc2", bc2}});
+        vs_off += k;
+    }
+}
+
+void GPT2::train_step(const AdamWParams& hp) {
+    dev_.run([&](Encoder& enc) {
+        forward(enc);
+        backward(enc);
+        adamw(enc, hp);
+    });
+}
+
 float GPT2::loss() {
     size_t BT = size_t{B_} * T_;
     std::vector<float> l = dev_.read(a["losses"], BT);
     double sum = 0.0;
     for (float x : l) sum += x;
     return static_cast<float>(sum / static_cast<double>(BT));
+}
+
+std::pair<std::vector<MuonGroup>, Ranges> gpt2_muon_groups(const GPT2& model) {
+    const auto& c = model.config();
+    const auto& lay = model.layout();
+    std::vector<MuonGroup> groups = {{lay.at("qkvw").offset, 3 * c.L, c.C, c.C},
+                                     {lay.at("attprojw").offset, c.L, c.C, c.C},
+                                     {lay.at("fcw").offset, c.L, 4 * c.C, c.C},
+                                     {lay.at("fcprojw").offset, c.L, c.C, 4 * c.C}};
+    std::vector<MuonGroup> sorted = groups;
+    std::sort(sorted.begin(), sorted.end(), [](auto& x, auto& y) { return x.offset < y.offset; });
+    Ranges ranges;
+    size_t pos = 0;
+    for (const auto& gr : sorted) {
+        if (gr.offset > pos) ranges.emplace_back(pos, gr.offset - pos);
+        pos = gr.offset + size_t{gr.L} * gr.r * gr.c;
+    }
+    if (pos < lay.total()) ranges.emplace_back(pos, lay.total() - pos);
+    return {groups, ranges};
 }
 
 // ── llm.c files ─────────────────────────────────────────────────────────────
