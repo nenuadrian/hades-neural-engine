@@ -1,6 +1,7 @@
 #ifdef HNE_TRAINING
 
 #include <hne/training/checkpoint.hpp>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <map>
@@ -41,7 +42,15 @@ bool save(const std::string& path,
         std::memcpy(norm_tensor.data_ptr(), norm_str.data(), norm_str.size());
         archive.write("meta.normalizers", norm_tensor);
 
-        archive.save_to(path);
+        // Adam's moments and step counts.
+        torch::serialize::OutputArchive optimizer_archive;
+        optimizer.save(optimizer_archive);
+        archive.write("optimizer", optimizer_archive);
+
+        // Renamed once it is whole, so a stop halfway keeps the file before it.
+        const std::string partial = path + ".partial";
+        archive.save_to(partial);
+        std::filesystem::rename(partial, path);
         return true;
     } catch (const std::exception& e) {
         std::cerr << "[HNE] Checkpoint save error: " << e.what() << std::endl;
@@ -83,6 +92,12 @@ bool load(const std::string& path,
         if (archive.try_read("meta.normalizers", norm_t)) {
             std::string norm_str(static_cast<char*>(norm_t.data_ptr()), norm_t.numel());
             data.normalizers = nlohmann::json::parse(norm_str);
+        }
+
+        // Older checkpoints have no optimizer, which then starts afresh.
+        torch::serialize::InputArchive optimizer_archive;
+        if (archive.try_read("optimizer", optimizer_archive)) {
+            optimizer.load(optimizer_archive);
         }
 
         return true;

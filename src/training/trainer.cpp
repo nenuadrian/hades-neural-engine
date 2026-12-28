@@ -10,6 +10,8 @@
 #include <cmath>
 #include <numeric>
 #include <span>
+#include <stdexcept>
+#include <utility>
 
 namespace hne {
 
@@ -208,6 +210,11 @@ void Trainer::training_loop() {
         // Create default algorithm if not set
         if (!algorithm_) {
             algorithm_ = std::make_unique<PPO>(config_.ppo);
+        }
+
+        if (!resume_path_.empty()) {
+            const std::string path = std::exchange(resume_path_, {});
+            if (!restore(path)) throw std::runtime_error("can't resume from " + path);
         }
 
         // Create rollout buffer
@@ -549,16 +556,28 @@ bool Trainer::save_checkpoint(const std::string& path) const {
 }
 
 bool Trainer::load_checkpoint(const std::string& path) {
-    if (!policy_ || !algorithm_) return false;
+    if (!policy_ || !algorithm_) {
+        if (!std::filesystem::exists(path)) return false;
+        resume_path_ = path;
+        return true;
+    }
+    return restore(path);
+}
+
+bool Trainer::restore(const std::string& path) {
     auto* ppo = dynamic_cast<PPO*>(algorithm_.get());
-    if (!ppo || !ppo->optimizer()) return false;
+    if (!ppo) return false;
 
     CheckpointData data;
-    if (!checkpoint::load(path, *policy_, *ppo->optimizer(), data)) return false;
+    {
+        std::lock_guard lock(policy_mutex_);
+        ppo->ensure_optimizer(*policy_);
+        if (!checkpoint::load(path, *policy_, *ppo->optimizer(), data)) return false;
+    }
 
+    // The settings stay this trainer's, so a run can go on for longer.
     current_iteration_ = data.iteration;
     total_timesteps_ = data.total_timesteps;
-    config_ = data.config;
     if (data.normalizers.contains("obs")) data.normalizers.at("obs").get_to(obs_rms_);
     if (data.normalizers.contains("ret")) data.normalizers.at("ret").get_to(ret_rms_);
     return true;

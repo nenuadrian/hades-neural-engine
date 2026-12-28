@@ -62,6 +62,9 @@ public:
                         int32_t max_steps = 10000);
 
     bool save_checkpoint(const std::string& path) const;
+    // Before train(), the checkpoint is read once training has built the policy,
+    // and the run goes on from its steps up to this trainer's total_timesteps.
+    // While training, it replaces the state at once.
     bool load_checkpoint(const std::string& path);
     bool export_policy(const std::string& path) const;
     // The actor alone, with its observation statistics, as JSON that
@@ -73,6 +76,7 @@ public:
 
 private:
     void training_loop();
+    bool restore(const std::string& path);
     // Observations as the policy sees them: the batch's rows normalised (and
     // folded into the running statistics when `update` is true).
     std::vector<float> policy_inputs(const std::vector<Tensor>& raw, bool update);
@@ -87,6 +91,7 @@ private:
     std::unique_ptr<VectorizedEnv> envs_;
     std::unique_ptr<RolloutBuffer> buffer_;
     VectorizedEnv::EnvFactory env_factory_;
+    std::string resume_path_;
     std::vector<std::shared_ptr<ITrainerCallback>> callbacks_;
 
     std::thread training_thread_;
