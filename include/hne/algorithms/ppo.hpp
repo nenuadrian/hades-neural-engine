@@ -40,13 +40,13 @@ public:
 
     [[nodiscard]] const PPOConfig& config() const { return config_; }
 
+    // Null until the first update or ensure_optimizer().
     torch::optim::Adam* optimizer() { return optimizer_.get(); }
+    void ensure_optimizer(IPolicy& policy);
 
 private:
     PPOConfig config_;
     std::unique_ptr<torch::optim::Adam> optimizer_;
-
-    void ensure_optimizer(IPolicy& policy);
 };
 
 } // namespace hne

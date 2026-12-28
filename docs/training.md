@@ -86,4 +86,13 @@ The trainer can:
 - save and load checkpoints
 - export a trained policy for inference use
 
+A checkpoint holds the policy, the critic, Adam's state and the running statistics. `load_checkpoint(path)` before `train()` resumes from it, with the settings of the trainer that loads it, and training goes on until `total_timesteps`, counted from the start of the first run. The environments start new episodes.
+
+```cpp
+hne::Trainer trainer(config);
+trainer.set_environment_factory(factory);
+trainer.load_checkpoint("checkpoints/checkpoint_200.pt");
+trainer.train();
+```
+
 That split is what makes the training/inference boundary practical: training artifacts are produced once, then loaded by the lighter runtime API.
